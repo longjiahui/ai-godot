@@ -1,0 +1,3 @@
+[submodule "vendor/godot-ai"]
+	path = vendor/godot-ai
+	url = https://github.com/hi-godot/godot-ai.git
