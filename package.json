@@ -1,0 +1,20 @@
+{
+  "name": "anfogame",
+  "private": true,
+  "version": "0.0.0",
+  "description": "anfogame · agent 一等公民、双驾驶者平等驱动的游戏生成工具",
+  "scripts": {
+    "dev": "pnpm --filter @anfogame/shell dev",
+    "build": "pnpm --filter @anfogame/shell build",
+    "typecheck": "pnpm --filter @anfogame/shell typecheck",
+    "test": "pnpm --filter @anfogame/shell test",
+    "verify": "pnpm build && pnpm typecheck && pnpm test"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild",
+      "koffi"
+    ]
+  }
+}

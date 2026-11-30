@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+
+# build output
+out/
+dist/
+*.tsbuildinfo
+
+# local tool binaries & demos (downloaded, not committed)
+tools/
+
+# godot editor caches
+.godot/
+
+# logs & temp
+*.log
+tmp/
+
+# os
+Thumbs.db
+.DS_Store
