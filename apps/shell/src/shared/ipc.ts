@@ -22,7 +22,7 @@ export interface StageRect {
   height: number
 }
 
-/** 收编形态：embedded = 已 SetParent 进壳；floating = 收编失败，浮动窗口降级（Godot 继续运行）。 */
+/** 收编形态：embedded = 经官方 --wid 收编进壳（owned 顶层窗口）；floating = 收编失败，浮动窗口降级（Godot 继续运行）。 */
 export type EmbedMode = 'embedded' | 'floating'
 
 export interface EmbedResult {
@@ -45,9 +45,7 @@ export const ErrorCode = {
   GodotSpawnFailed: 'E_GODOT_SPAWN_FAILED',
   /** 等待 Godot 顶层窗口超时 */
   GodotWindowTimeout: 'E_GODOT_WINDOW_TIMEOUT',
-  /** Win32 调用失败 */
-  Win32Failed: 'E_WIN32_FAILED',
-  /** SetParent 后校验未通过 */
+  /** 收编失败兜底归类（非预期错误路径的降级原因） */
   EmbedFailed: 'E_EMBED_FAILED',
   /** 当前没有可解除的收编 */
   NotEmbedded: 'E_NOT_EMBEDDED'

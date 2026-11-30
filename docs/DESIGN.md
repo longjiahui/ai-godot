@@ -37,7 +37,7 @@ M1 将新增 `apps/gateway`；godot-ai vendored（版本锁定 + 哈希校验）
 | `shell:stage-rect` | renderer → main (send) | 占位 div 矩形（DIP，相对内容区），ResizeObserver 驱动 |
 | `shell:events` | main → renderer (send) | `embedded` / `floating` / `godot-exit` 生命周期事件 |
 
-错误码：`E_GODOT_SPAWN_FAILED` / `E_GODOT_WINDOW_TIMEOUT` / `E_WIN32_FAILED` / `E_EMBED_FAILED` / `E_NOT_EMBEDDED`。
+错误码：`E_GODOT_SPAWN_FAILED` / `E_GODOT_WINDOW_TIMEOUT` / `E_EMBED_FAILED`（收编失败兜底归类）/ `E_NOT_EMBEDDED`。（`E_WIN32_FAILED` 随 SetParent 样式手术方案一并移除——壳侧已不做任何外部样式手术。）
 
 ## 4. 窗口收编机制（M0 核心）
 
