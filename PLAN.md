@@ -12,7 +12,7 @@
 两个一等驾驶者，**地位同等**：
 
 - **外部编码 agent**（Claude Code / Codex / DSH 等）经聚合 MCP 驱动；审批/监督由外部 agent 自身机制自理；
-- **壳内 chat agent**（模型 provider 抽象 + MiniMax CN 适配器）在壳内直接驱动工具。
+- **壳内 chat agent**（Cline SDK Agent 运行时，provider 抽象由 `@cline/llms` 承担，直连 MiniMax CN，选型与机制见 [clineSDK.md](docs/clineSDK.md)）在壳内直接驱动工具。
 
 v1 验收目标（只规划到 M3，需求随后续使用调整）：
 
@@ -47,7 +47,7 @@ Electron 壳：原生窗口收编 · chat 面板 · 项目管理 UI（gateway �
 |---|---|---|
 | godot-ai（vendored） | 上游 MIT，重新 vendor，版本锁定 + 哈希校验 | GDScript 插件 = ops 真正执行体，直用不重写；Python server 不运行（仅作协议参考） |
 | gateway | Bun + Hono + Drizzle/SQLite，TypeScript | headless 看护（失联即 `E_EDITOR_DOWN` fail-fast）；TS MCP 翻译层（**去 Python 化**，R2）；聚合端点 = **唯一工具入口**（禁直连 godot-ai 原生端口）+ **只读审计**（不拦截不审批）；`project_*` 工具与 session 记账；`test_run` 等增量工具 |
-| 壳 | Electron + TypeScript（electron-vite） | 主进程只管生命周期、不承载业务逻辑；Win32 窗口收编走 FFI；chat 面板（provider 抽象 + MiniMax CN 适配器）；项目管理 UI（Vue + shadcn-vue + Tailwind） |
+| 壳 | Electron + TypeScript（electron-vite） | 主进程只管生命周期、不承载业务逻辑；Win32 窗口收编走 FFI；chat 面板（Cline SDK Agent 运行时，见 [clineSDK.md](docs/clineSDK.md)）；项目管理 UI（Vue + shadcn-vue + Tailwind） |
 
 驾驶者语义：双轨**平等**，共用同一聚合工具面。外部 agent 的审批/监督自理；壳内 chat 直接执行不弹确认（git 兜底 + 只读审计）。安全：capability/HMAC 握手 fail-closed（无凭证即拒绝，承前代 F2 结论）。
 
@@ -62,7 +62,7 @@ Electron 壳：原生窗口收编 · chat 面板 · 项目管理 UI（gateway �
 | **M0 预览风险门** | Electron 壳骨架；Win32 最小闭环：pid → HWND → 去边框 → `SetParent` → 占位 div 矩形同步；被收编进程用 stock Godot 跑官方 demo（不依赖 gateway） | 壳内实机试玩、键盘鼠标原生直达、任务栏无独立窗 | 官方同款降级 = 浮动窗口；**不回退帧流** |
 | **M1 gateway 地基** | 重新 vendor godot-ai（锁版本 + 哈希）；Bun gateway：headless 看护、TS MCP 面、聚合唯一入口 + 审计、项目实体 + SQLite + session 记账、`test_run`；1 个最小 2D 模板（可运行 + 含测试） | 模板 → 产出可运行游戏；`test_run` 通过；审计可查 | TS 翻译层与上游协议冲突 → 锁版本 + MIT vendored patch 兜底 |
 | **M2 外部 agent 全程** | 外部编码 agent 经聚合 MCP：`project_create` → 模板 → 多轮迭代 → `test_run` 自证 → git 提交，全程不经壳 | 分阶段产出可玩 2D 游戏（可运行、可玩、测试过） | —— |
-| **M3 壳整合** | chat 面板接 MiniMax CN 直驱工具；项目管理 UI；M0 收编 POC 升级为项目感知的试玩 | 无外部 agent，纯壳内从建项目走到试玩；外部 agent 路径回归无损 | —— |
+| **M3 壳整合** | chat 面板经 Cline SDK 轻量 `Agent` 驱动聚合工具面（provider 抽象由 `@cline/llms` 承担，直连 MiniMax CN；选型、路径与机制见 [clineSDK.md](docs/clineSDK.md)），chat UI 由 assistant-ui Vue 绑定承载（RuntimeAdapter external-store；选型与机制见 [assistant-ui/vue.md](docs/assistant-ui/vue.md)）；项目管理 UI；M0 收编 POC 升级为项目感知的试玩。**前置门：clineSDK.md P0 冒烟通过（含 assistant-ui 渲染层增量冒烟）** | 无外部 agent，纯壳内从建项目走到试玩；外部 agent 路径回归无损 | P0 冒烟不过 → 回退自研 provider 抽象（MiniMax CN 适配器）与自研 Vue chat 组件，不影响 M1/M2 |
 
 ## 5. 边界（当前）
 

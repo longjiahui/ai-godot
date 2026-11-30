@@ -16,7 +16,7 @@ scripts/            仓库辅助脚本（verify-embed.ps1 实机验收）
 tools/              本地工具（gitignore，不入库）
   godot/            stock Godot 二进制（4.7.2-stable，直用未 vendored）
   demos/platformer  官方 godot-demo-projects 2d/platformer
-docs/               本文档
+docs/               本文档与领域文档（clineSDK.md：Cline SDK 集成的选型与机制；assistant-ui/vue.md：chat UI assistant-ui Vue 绑定的选型与机制）
 ```
 
 M1 将新增 `apps/gateway`；godot-ai vendored（版本锁定 + 哈希校验）也是 M1 事项，M0 用 stock 二进制直跑官方 demo。
