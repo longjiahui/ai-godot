@@ -44,16 +44,22 @@ export interface ChatRuntimeCallbacks {
 }
 
 /**
- * 组装 external-store 运行时。state 每次变更后调用 sync() 推送新 adapter 快照
- * （messages 引用随 reactive 数组原地变化，需以新 adapter 对象通知 runtime）。
+ * 组装 external-store 运行时。state 每次变更后调用 sync() 推送新 adapter 快照。
+ *
+ * 必须每次给 core 一份「新身份」的 messages 数组与 convertMessage 函数：
+ * ExternalStoreThreadRuntimeCore._updateStoreSnapshot 在 oldStore.messages === store.messages
+ * 且 isRunning 未变时 early-return（不重算消息），且 ThreadMessageConverter 按源对象引用缓存
+ * 转换结果——而 ChatProjection 是 Vue 风格的原地 mutate（text-delta 追加到同一消息对象），
+ * 同引用提交会让流式 delta 全部被吞、内容只在 isRunning 翻转（run 起止）时一次性出现。
+ * 浅拷贝数组 + 每次新包装函数 = 每次同步强制重算转换（chat 规模下开销可忽略）。
  */
 export function createChatRuntime(
   state: ChatProjection,
   callbacks: ChatRuntimeCallbacks
 ): { runtime: ExternalStoreRuntimeCore; sync: () => void } {
   const buildAdapter = () => ({
-    messages: state.messages as readonly ChatMessage[],
-    convertMessage: convertChatMessage,
+    messages: [...state.messages] as readonly ChatMessage[],
+    convertMessage: (m: ChatMessage): ThreadMessageLike => convertChatMessage(m),
     isRunning: state.isRunning,
     onNew: async (message: AppendMessage): Promise<void> => {
       const text = message.content

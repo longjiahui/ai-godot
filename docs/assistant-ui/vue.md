@@ -59,3 +59,13 @@ registry thread.vue（流式文本 + 工具卡 + composer）
 4. 1 个 mock tool-call part → tool-fallback 渲染。
 
 P0 不过 → chat 面板回退自研轻量 Vue chat 组件（流式文本 + 工具卡 + composer），不影响 M3 其余事项。
+
+## 7. 实机坑：external-store 同引用快照吞流式更新（2026-12-02）
+
+**症状**：agent 对话全程无流式显示，内容只在 run 结束一次性出现；用户消息也要到 run 开始才显示。
+
+**根因**（`@assistant-ui/core@0.3.38`，`external-store-thread-runtime-core.js`）：`_updateStoreSnapshot` 在 `oldStore.messages === store.messages` 且 `convertMessage` 同引用且 `isRunning` 未变时 **early-return，不重算消息**；且 `ThreadMessageConverter` 按源对象引用缓存转换结果。external-store 的契约是**不可变快照**（React 习惯：每次给新数组 + 新消息对象）；而 Vue 侧自有 store 习惯原地 mutate（text-delta 追加进同一消息对象、同一数组引用）——同引用提交让 core 判定「无变化」，流式 delta 全被吞，只有 `isRunning` 翻转（run 起止）才触发整表重建。
+
+**对策**（`chat/runtime.ts::buildAdapter`，已锁定）：每次 `sync()` 提交 `messages: [...state.messages]`（浅拷贝新引用）+ `convertMessage: (m) => convertChatMessage(m)`（每次新函数身份 → 换新 converter 强制全量重算）。chat 规模下开销可忽略。
+
+**通用规则**：凡 Vue reactive store 对接 React 系 external-store（对比旧引用决定是否重算），必须在提交边界给「新身份」——浅拷贝数组/新包装函数，不能依赖原地 mutate 被感知。
