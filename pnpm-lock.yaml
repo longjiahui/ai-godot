@@ -92,8 +92,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@anfo/vite-dialogs-plugin':
-        specifier: link:..\..\..\vite-dialogs-plugin
-        version: link:../../../vite-dialogs-plugin
+        specifier: ^1.0.9
+        version: 1.0.9(vite@8.4.0(@types/node@24.19.4)(jiti@2.7.0)(yaml@2.9.1))
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@8.4.0(@types/node@24.19.4)(jiti@2.7.0)(yaml@2.9.1))
@@ -217,6 +217,11 @@ packages:
   '@ai-sdk/provider@4.0.39':
     resolution: {integrity: sha512-jRvAhvW23+TeMGVCME2WGejP/TjzyDg7TplUep3t8HcEYnC2/8zqhCy9RRrjjVs1ljcygABZ8pQ21MbCRdF01w==}
     engines: {node: '>=22'}
+
+  '@anfo/vite-dialogs-plugin@1.0.9':
+    resolution: {integrity: sha512-bP6yTlf52+bRHp290QXYldQlOWCano3eNzMxUEBevV7BcL07HRYkvUWQcuERHwgNRMLrsyBi1BN63dX3k33fAg==}
+    peerDependencies:
+      vite: '>=4.0.0'
 
   '@apidevtools/json-schema-ref-parser@11.9.3':
     resolution: {integrity: sha512-60vepv88RwcJtSHrD6MjIL6Ta3SOYbgfnkHb+ppAVK+o9mXprRtulx7VlRl3lN3bbvysAfCS7WMVfhUYemB0IQ==}
@@ -3342,6 +3347,10 @@ snapshots:
   '@ai-sdk/provider@4.0.39':
     dependencies:
       json-schema: 0.4.0
+
+  '@anfo/vite-dialogs-plugin@1.0.9(vite@8.4.0(@types/node@24.19.4)(jiti@2.7.0)(yaml@2.9.1))':
+    dependencies:
+      vite: 8.4.0(@types/node@24.19.4)(jiti@2.7.0)(yaml@2.9.1)
 
   '@apidevtools/json-schema-ref-parser@11.9.3':
     dependencies:

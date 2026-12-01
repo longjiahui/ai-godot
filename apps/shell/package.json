@@ -29,7 +29,7 @@
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@anfo/vite-dialogs-plugin": "link:..\\..\\..\\vite-dialogs-plugin",
+    "@anfo/vite-dialogs-plugin": "^1.0.9",
     "@tailwindcss/vite": "^4.3.5",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^24.0.0",
