@@ -9,7 +9,7 @@
 apps/shell          Electron 壳（electron-vite + Vue 3 + TS；M0 窗口收编 + M3 chat 骨架）
   src/main          主进程：窗口、Win32 收编、Godot 进程管理、chat 编排（chat/）
   src/preload       contextBridge API（契约全部来自 src/shared）
-  src/renderer      Vue 界面：占位舞台 + 状态面板 + chat 面板（chat/）
+  src/renderer      Vue 界面：原型画布阶段（Tailwind v4 + Lyra 令牌 + dialogs/，旧 M0/M3 组件暂存未挂载）
   src/shared/ipc.ts IPC 通道与载荷的唯一契约（三端共享，零运行时依赖）
   tests             vitest 纯函数单测（含 chat 投影/折叠/drift 契约）
 apps/gateway        Bun gateway（M1 地基）：聚合工具面唯一入口
@@ -232,3 +232,10 @@ renderer：自有 reactive store（ChatProjection）
 - **根治**：窗口手术整体挪出主线程——`win32/rect-worker.ts`（koffi FFI worker，electron-vite main 第二入口产物 out/main/rect-worker.js）+ `win32/rect-scheduler.ts`。主进程 user32.ts 仅保留只读查询（IsWindow/IsWindowVisible/EnumWindows——不发跨进程消息，安全），SetWindowPos 声明与调用只存在于 worker。
 - **调度器语义（单飞 mailbox，latest-wins）**：同一时刻至多一个手术在 worker 执行、至多一个最新任务在 inbox；in-flight 未归期间新 place 只覆盖 inbox（绝不排队堆积，背压天然收敛），ack 后派发 inbox 最新。**超时重建**：place 入口无条件卡死探测（in-flight 超 5s → 终止 worker 重建并派发 inbox；探测不能藏在 flush 成功路径内——in-flight 卡住时 flush 被单飞门拦下，探测会永不执行）；孤儿线程的迟到 ack 按任务 id 丢弃；重建后首次成功 ack 触发 `onRecovered` → `EmbedController.reapplyRect()` 重放当前矩形（抹平孤儿残留旧手术的一次性回归）。worker 只做 `IsWindow` 失效跳过，**不做挂起跳过**（§4.4 已知观察：对健康 --wid 窗口恒真，曾致跟随永久停止）。
 - **验收证据**：挂死猎手（scripts/hang-hunter.mjs，零 LLM）2×300s 心跳全绿（修复前 2-7s 即挂）；真实全链验收一次通过（含 demo 收编 + 项目试玩两次窗口手术）。
+
+## 9. renderer 样式与对话框基建（原型阶段）
+
+- **Tailwind v4 + shadcn-vue Lyra**：`@tailwindcss/vite` 进 renderer 插件段；`components.json` 固定 `style: "reka-lyra"`（Lyra = 方角锐利、紧凑、配 mono 字体的开发者工具风格；是可选 style 而非上游默认，须显式选用），后续组件一律 `shadcn-vue add` 从该契约拉取，类名合并单点 `lib/utils.ts cn()`。
+- **亮暗双主题**：shadcn 令牌集（background/foreground/card/popover/primary/secondary/muted/accent/destructive/border/input/ring/chart-1..5 + `--radius`）定义在 `assets/main.css` 的 `:root`（亮）与 `.dark`（暗，navy 调沿袭旧壳）；class 策略 `@custom-variant dark`，`.dark` 挂 `<html>`（index.html 默认带），切换 = renderer `classList.toggle('dark')`，纯前端无持久化（原型阶段显式不做）。`@theme inline` 完成令牌 → Tailwind 颜色/圆角映射；默认字体 `--font-sans` 即 mono 族（ui-monospace/Cascadia/Consolas，CJK 回退雅黑），`--font-mono` 同栈。Tailwind 扫描根显式声明 `@source '../'`（= src/renderer/src），不依赖自动检测隐式根。
+- **对话框/抽屉（@anfo/vite-dialogs-plugin）**：renderer vite 插件单点注册（electron.vite.config.ts，`dir = src/renderer/src/dialogs`）；`*Dialog.vue` / `*Drawer.vue` 落盘即自动登记为 `import { dialogs } from 'virtual:dialogs'` 的类型安全调用——props 与 expose 全推导（生成 `dialogs.d.ts` 随库提交，插件在 dev/build 启动时重生成）。组件内 `useDialogContext<T>()` 取 resolve/reject，`defineExpose<DialogExposed<T>>(createDialogExpose<T>())` 声明返回类型；无值 resolve 分支不存在 `value`，调用侧按 `'value' in result` 收窄。每个对话框是隔离 `createApp`：需共享插件时 `configureDialogs({ use: [...] })`；当前对话框仅用 Tailwind 全局样式，无需注入。**类型源（实测教训）**：插件 1.0.8 生成的 d.ts 引用外部包 `vue-component-type-helpers`，vue-tsc 3.x 不再随发、全树缺失时类型机械**静默降级为 any**（props 槽漂移成 expose 值，调用侧检查失真且无报错）——shell 以精确 devDep `vue-component-type-helpers@3.3.14`（与 vue-tsc 同版本）顶替；插件 1.0.9 起已改为内联 helpers 进生成前导（self-contained），发布升级后应移除该 devDep。
+- **原型约束**：画布内只做交互与前端样式，不接 IPC/gateway（零功能）；旧组件（ProjectPanel/EmbedStage/chat）保留在磁盘未挂载，作为后续真实实现参考。

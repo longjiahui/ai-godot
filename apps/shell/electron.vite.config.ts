@@ -1,5 +1,7 @@
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import vue from '@vitejs/plugin-vue'
+import tailwindcss from '@tailwindcss/vite'
+import { dialogsPlugin } from '@anfo/vite-dialogs-plugin'
 import { resolve } from 'node:path'
 
 export default defineConfig({
@@ -31,9 +33,20 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()]
   },
   renderer: {
-    plugins: [vue()],
+    plugins: [
+      vue(),
+      // Tailwind v4：亮暗双主题令牌定义在 src/renderer/src/assets/main.css
+      tailwindcss(),
+      // 对话框/抽屉虚拟模块：src/renderer/src/dialogs 下 *Dialog.vue / *Drawer.vue 自动登记为
+      // dialogs.Xxx() 类型安全调用；dialogs.d.ts 由插件在 dev/build 启动时生成（随产物提交）
+      dialogsPlugin({
+        dir: resolve(__dirname, 'src/renderer/src/dialogs'),
+        dts: resolve(__dirname, 'src/renderer/src/dialogs.d.ts')
+      })
+    ],
     resolve: {
       alias: {
+        '@': resolve(__dirname, 'src/renderer/src'),
         // @assistant-ui/vue 免 React 路径：react alias 到 tap standalone-shim（仅 renderer 段，
         // 走包 exports 解析；main/preload 不动——vue.md §4）
         react: '@assistant-ui/tap/standalone-shim',
