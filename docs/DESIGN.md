@@ -88,6 +88,7 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 - 实机验收（M0 决策门）：壳内实机试玩、键盘鼠标原生直达、任务栏无独立窗。M0 实测结论：画面进壳 ✓、用户可操作 ✓、owned 窗口 + 无 APPWINDOW 程序化断言 ✓。
 - `scripts/verify-embed.ps1`：Win32 结构断言与窗口级截图辅助（PrintWindow 对 GL/Vulkan 交换链窗口截不到内容，勿以其黑屏判断渲染故障）。
 - gateway 与上游插件的 HMAC 证明已与 vendored Python 实现做跨运行时对照（同输入逐字节一致）；M1 端到端验收 = project_create → test_run 8/8 → editor_start 真实握手就绪 → get_editor_state/run_tests → /audit 可查 → editor_stop 按 PID 干净终止 → MCP stdio initialize/tools/list/tools/call → EOF 显式关停。
+- M2 端到端（全程经 MCP stdio，全程不经壳）：project_create → 项目 git init 模板基线 → 两轮迭代（editor_call：create_script/patch_script/write_file 落盘脚本与场景、ensure_action/bind_event 落输入、set_project_setting 落项目设置）→ 每轮 test_run 自证 → 项目内 git 提交；终验 = run_project liveness（helper_live）+ input_sequence 真实输入注入驱动位移 + game_eval 活体断言（场景状态读取 / 失败触发 GAME OVER / reset 复位）→ stop_project/editor_stop 干净收尾。test_run 23/23；审计 62 调用含失败历史；无孤儿进程。外部 agent 驱动辅助 = `scripts/mcp-drive.mjs`（JSONL 批调用，单项失败不中断）。
 - 测试不产生任何真实费用请求；Godot/demo 均为本地免费资源。
 
 ## 6. 环境变量
@@ -136,8 +137,9 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 
 ### 7.3 聚合工具面（唯一入口 + 审计）
 
-- 工具注册表是 SSOT：`project_create / project_list / project_info / test_run / editor_start / editor_stop / editor_status / editor_call`。MCP stdio（外部 agent）与 HTTP（壳 M3 预留）两面共用；HTTP 同步暴露 `GET /tools` 目录。
-- `editor_call` 是 godot-ai op 的通用翻译口（snake_case 命令名，契约 SSOT = 上游 `vendor/godot-ai/docs/TOOLS.md`，不复制清单）。op 命名空间 = 插件命令注册表（如 `get_editor_state`/`create_scene`/`save_scene`/`run_project`/`stop_project`/`run_tests`）；headless 下 `editor_screenshot` 类产空图（渲染分离 R4，截图走 M0 的窗口收编实机通道）。
+- 工具注册表是 SSOT：`project_create / project_list / project_info / test_run / editor_start / editor_stop / editor_status / editor_call`。MCP stdio（外部 agent）与 HTTP（壳 M3 预留）两面共用；HTTP 同步暴露 `GET /tools` 目录。**两个入口都监听插件发现端口**（`http/server.ts` serveGatewayHttp 共享）：capability record 指向 http_port，MCP 模式不开 HTTP 面会让插件探活 401、误判端口被占而永不拨 WS（M2 实测教训）。
+- `editor_call` 是 godot-ai op 的通用翻译口（snake_case 命令名，契约 SSOT = 上游 `vendor/godot-ai/docs/TOOLS.md` 与插件命令注册表，不复制清单）。op 命名空间 = 插件命令注册表（如 `get_editor_state`/`create_script`/`patch_script`/`write_file`/`run_project`/`stop_project`/`run_tests`）；headless 下 `editor_screenshot` 类产空图（渲染分离 R4，截图走 M0 的窗口收编实机通道）。上游对 project.godot 等受保护文件拒直写：项目设置走 `set_project_setting`，输入 action 走 `ensure_action`/`bind_event`。
+- 错误信封的 message 并带 details（GatewayError.details JSON 序列化随行）：外部驾驶者（MCP/HTTP）只看得到 code+message，排障必需的尾迹（stdoutTail 等）不随行会被截断在审计表里（M2 实测教训），超长由 registry RESULT_CAP 截断兜底。
 - 审计=只记录不拦截（PLAN「只读审计」）：每次工具调用（含失败）记 `tool_calls`（入参/结果截断、错误码、时长）；`GET /audit` 只读查询，按 tool/session/project/ok 过滤。session 记账：MCP 连接=一个 session（首个项目操作回填 project_id）；HTTP 经 `x-anfogame-session` 头归属。
 - 鉴权 fail-closed（F2）：无 `ANFOGAME_GATEWAY_TOKEN` = 工具与审计全 401；`/godot-ai/status` 用独立 capability bearer（插件专用），`/health` 免鉴权。
 
