@@ -171,9 +171,11 @@ export class ChatService {
     return meta
   }
 
-  /** 切换会话：装载快照（SSOT）并投影为 renderer 消息；agent 在下次 send 时从该快照 restore。 */
+  /**
+   * 切换会话：装载快照（SSOT）并投影为 renderer 消息；agent 在下次 send 时从该快照 restore。
+   * run 进行中允许切换（threadId 分流 + run 自带归属，事件与快照不串台）；在途 run 继续跑。
+   */
   async selectThread(threadId: string): Promise<ChatThreadPayload> {
-    this.assertNotRunning('切换会话')
     if (this.mode === 'mock') {
       this.mockThread = { ...this.mockThread, updatedAt: new Date().toISOString() }
       return { thread: this.mockThread, messages: [] }
@@ -230,9 +232,17 @@ export class ChatService {
     return this.thread?.meta.id ?? MOCK_THREAD_ID
   }
 
-  /** 事件出口（threadId 附加单点）：renderer 按 threadId 分流舞台与侧栏运行态。 */
+  /**
+   * 在途 run 上下文：run 期间事件归属（threadId）与工具 session 归属的锚点——
+   * run 进行中允许切换会话（threadId 分流保证事件不串台、快照按 run 自身落盘），
+   * 切换只改 this.thread 视图，不影响在途 run。
+   */
+  private runState: { threadId: string; sessionId: string } | null = null
+
+  /** 事件出口（threadId 附加单点）：run 期间恒归属在途 run，renderer 按 threadId 分流舞台与侧栏运行态。 */
   private emit(ev: ProjectedChatEvent): void {
-    this.onEvent({ ...ev, threadId: this.currentThreadId() } as ChatEvent)
+    const threadId = this.runState?.threadId ?? this.currentThreadId()
+    this.onEvent({ ...ev, threadId } as ChatEvent)
   }
 
   private stopMockTimer(): void {
@@ -304,7 +314,10 @@ export class ChatService {
       modelId: MINIMAX_MODEL,
       apiKey,
       baseUrl: MINIMAX_BASE_URL,
-      tools: buildGatewayTools((name, args) => client.callTool(name, args, this.thread?.sessionId ?? null)),
+      tools: buildGatewayTools((name, args) =>
+        // run 进行中：session 归属锚定在途 run（切会话不影响在途工具记账）
+        client.callTool(name, args, this.runState?.sessionId ?? this.thread?.sessionId ?? null)
+      ),
       systemPrompt: [
         '你是 anfogame 壳内的游戏生成 agent，在「当前会话绑定的项目」上工作（gateway 配套已绑定该项目，无需提供项目 id）。',
         '工具面：',
@@ -343,6 +356,8 @@ export class ChatService {
     // 消息历史 SSOT = 快照：每次 run 前从会话历史播种（幂等——继续同一会话时即当前状态）
     agent.restore(thread.history)
     const runThreadId = thread.meta.id
+    // 在途 run 上下文：事件 threadId 与工具 session 归属锚定本 run（run 中允许切会话）
+    this.runState = { threadId: thread.meta.id, sessionId: thread.sessionId }
     let resultStatus: ChatRunStatus
     let outputText = ''
     let errorMessage: string | null = null
@@ -364,6 +379,7 @@ export class ChatService {
     // 快照持久化（全量覆盖，自收敛）：失败不吞（日志留痕），不改变 run 终态
     await this.persistSnapshot(client, runThreadId)
     this.emit({ type: 'run-finished', status: resultStatus, outputText, errorMessage })
+    this.runState = null
   }
 
   private async persistSnapshot(client: GatewayClient, threadId: string): Promise<void> {

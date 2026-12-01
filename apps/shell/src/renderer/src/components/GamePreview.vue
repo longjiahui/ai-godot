@@ -16,7 +16,7 @@ import type { ShellEvent } from '../../../shared/ipc'
 
 type Phase = 'idle' | 'launching' | 'embedded' | 'floating' | 'error'
 
-const { switchBlocked } = useWorkspace()
+useWorkspace()
 
 const phase = ref<Phase>('idle')
 const floatingReason = ref<string | null>(null)
@@ -25,7 +25,7 @@ const errorMsg = ref<string | null>(null)
 const el = ref<Element | null>(null)
 useStageFollow(el, (report) => window.shell.setStageRect(report))
 
-const canPlay = computed(() => phase.value === 'idle' && !switchBlocked.value)
+const canPlay = computed(() => phase.value === 'idle')
 const showStage = computed(() => phase.value === 'launching' || phase.value === 'embedded' || phase.value === 'floating')
 
 let unsubscribe: (() => void) | null = null
@@ -93,7 +93,7 @@ onBeforeUnmount(() => {
         data-testid="preview-play"
         class="inline-flex size-7 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
         :disabled="!canPlay"
-        :title="switchBlocked ? '会话运行中' : '开始运行'"
+        title="开始运行"
         @click="play"
       >
         <Play class="size-3.5" />

@@ -13,14 +13,13 @@ import { ShellError } from '@/lib/shell'
 import { useWorkspace } from '@/composables/useWorkspace'
 import { useStageChat } from '@/composables/useStageChat'
 
-const { selectedSession, switchBlocked } = useWorkspace()
+const { selectedSession } = useWorkspace()
 const { state, sendError } = useStageChat()
 
-/** 无会话/运行锁定 → composer 只读（结构化提示占位说明原因）。 */
+/** 无会话 → composer 只读。运行中不锁输入（发送已切换为停止按钮）。 */
 const blocked = computed(() => selectedSession.value === null)
 const placeholder = computed(() => {
   if (selectedSession.value === null) return '先新建或选择一个会话…'
-  if (switchBlocked.value) return '会话运行中，等待完成或停止…'
   return '向 agent 下达指令…'
 })
 </script>
@@ -39,7 +38,7 @@ const placeholder = computed(() => {
       data-testid="composer-input"
       class="max-h-32 w-full resize-none bg-transparent px-3 py-2.5 text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
       :placeholder="placeholder"
-      :disabled="blocked || switchBlocked"
+      :disabled="blocked"
     />
     <div class="flex justify-end px-3 pb-2.5">
       <!-- 发送 / 停止互斥：运行中只显示停止，空闲只显示发送（isRunning 单源 = 自有 store） -->

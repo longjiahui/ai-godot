@@ -25,8 +25,6 @@ const lastError = ref<{ code: string; message: string } | null>(null)
 
 export function useWorkspace() {
   const selectedSession = computed(() => sessions.value.find((s) => s.id === selectedSessionId.value) ?? null)
-  /** 运行中禁止切换（切换目标 ≠ 当前运行会话即阻断）。 */
-  const switchBlocked = computed(() => runningThreadId.value !== null)
 
   async function loadSessions(): Promise<void> {
     loadingSessions.value = true
@@ -52,14 +50,12 @@ export function useWorkspace() {
   }
 
   /**
-   * 切换会话：运行中阻断；切走真实会话时清理 draft（发过消息才转正保留）。
-   * 返回 false = 被运行态阻断（UI 提示）。
+   * 切换会话：run 进行中也允许（事件按 threadId 分流不串台；切回在途会话以附加模式续流，
+   * run 结束后快照回填完整历史）。切走真实会话时清理 draft（发过消息才转正保留）。
    */
-  function selectSession(id: string): boolean {
-    if (switchBlocked.value && id !== selectedSessionId.value) return false
+  function selectSession(id: string): void {
     sessions.value = sessions.value.filter((s) => !s.draft || s.id === id)
     selectedSessionId.value = id
-    return true
   }
 
   /** 新建占位会话（本窗项目）：单占位语义，立即选中。 */
@@ -105,7 +101,6 @@ export function useWorkspace() {
     selectedSessionId,
     selectedSession,
     runningThreadId,
-    switchBlocked,
     loadingSessions,
     lastError,
     loadSessions,

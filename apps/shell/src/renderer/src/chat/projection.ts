@@ -17,6 +17,19 @@ export function createChatProjection(): ChatProjection {
   return { messages: [], isRunning: false, lastError: null, currentAssistantId: null }
 }
 
+/**
+ * 切回「在途 run」的会话时重建 run 容器（附加续流模式）：
+ * run 前半段内容已随切走时的投影丢弃，此处只保证后续事件流可合法折叠；
+ * run 结束后由快照回填完整历史（useStageChat 在 run-finished 后重拉）。
+ */
+export function beginLiveRun(state: ChatProjection): void {
+  if (state.isRunning) return
+  state.isRunning = true
+  const msg: ChatMessage = { id: nextId('assistant'), role: 'assistant', parts: [] }
+  state.currentAssistantId = msg.id
+  state.messages.push(msg)
+}
+
 /** 用户消息不经事件流（main 不回显），由发送路径直接 append。 */
 export function appendUserMessage(state: ChatProjection, text: string): void {
   state.messages.push({ id: nextId('user'), role: 'user', parts: [{ type: 'text', text }] })

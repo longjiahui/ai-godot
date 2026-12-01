@@ -79,6 +79,15 @@ export class EditorSupervisor {
       if (!existsSync(path.join(project.path, 'project.godot'))) {
         throw new GatewayError(ErrorCode.ProjectInvalid, `项目目录缺 project.godot: ${project.path}`)
       }
+      // 幂等（boot 绑定单项目）：同项目已在运行 → 直接返回当前状态，不杀不重启。
+      // 否则 agent 每次调用 editor_start 都会重启编辑器，造成 readiness 反复 importing/ready 刷屏。
+      if (
+        this.proc !== null &&
+        this.proc.exitCode === null &&
+        this.project?.id === project.id
+      ) {
+        return this.status()
+      }
       await this.stopIfRunning('switch project')
 
       const endpoint = this.ensureEndpoint()

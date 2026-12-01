@@ -9,7 +9,7 @@
  */
 import { reactive, ref, watch } from 'vue'
 import type { ChatEvent } from '../../../shared/ipc'
-import { applyChatEvent, appendUserMessage, createChatProjection } from '@/chat/projection'
+import { applyChatEvent, appendUserMessage, beginLiveRun, createChatProjection } from '@/chat/projection'
 import { buildAuiConfig, createChatRuntime } from '@/chat/runtime'
 import { ShellError, callShell, titleFromText } from '@/lib/shell'
 import { useWorkspace } from '@/composables/useWorkspace'
@@ -46,6 +46,8 @@ function handleEvent(ev: ChatEvent): void {
     return
   }
   sync()
+  // run 结束：快照已按 run 自身落盘 → 重拉完整历史回填（覆盖切走期间丢弃的中间态）
+  if (ev.type === 'run-finished') void loadHistory()
 }
 
 /** 首条消息标题落定（占位标题 + run 有终态 → 截断改名，本地点名 + IPC 持久化）。 */
@@ -103,26 +105,32 @@ const { runtime, sync } = createChatRuntime(state, {
 })
 const config = buildAuiConfig(runtime)
 
-/** 切换会话 = 重置投影（真实会话的历史由 main 侧 selectThread 快照投影视图重新装载）。 */
+/**
+ * 切换会话 = 重置投影：
+ * - 目标为「在途 run」的会话 → 附加续流模式（run 前半段内容随切走丢弃，run 结束后快照回填）；
+ * - 其余真实会话 → selectThread 快照投影装载。
+ */
 watch(
   () => selectedSession.value?.id ?? null,
-  () => {
+  (id) => {
     Object.assign(state, createChatProjection())
     sendError.value = null
+    if (id !== null && runningThreadId.value === id) {
+      beginLiveRun(state)
+      sync()
+      return
+    }
     void loadHistory()
   }
 )
 
-/** 真实会话历史装载：selectThread 返回快照投影消息（与事件投影同一目标模型）。 */
+/** 真实会话历史装载：selectThread 返回快照投影消息（与事件投影同一目标模型，整体替换）。 */
 async function loadHistory(): Promise<void> {
   const session = selectedSession.value
   if (session === null || session.draft) return
   try {
     const payload = await callShell(window.shell.chatThreadsSelect(session.id))
-    for (const message of payload.messages) {
-      // 快照投影的消息直接灌入投影（绕过事件流校验——它们是已完成的历史）
-      state.messages.push(message)
-    }
+    state.messages.splice(0, state.messages.length, ...payload.messages)
     sync()
   } catch (e) {
     sendError.value = e instanceof ShellError ? e : new ShellError('E_CHAT_SELECT_FAILED', String(e))
