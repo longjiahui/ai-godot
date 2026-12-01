@@ -7,7 +7,8 @@ dist/
 *.tsbuildinfo
 
 # local tool binaries & demos (downloaded, not committed)
-tools/
+# 锚定仓库根：避免吞掉 apps/gateway/src/tools/ 等同名源码目录
+/tools/
 
 # godot editor caches
 .godot/

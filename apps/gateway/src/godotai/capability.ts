@@ -9,7 +9,7 @@
  * - 文件名 http-<http_port>.json（文件名编码 HTTP 端口，内容不含端口）
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { ErrorCode, GatewayError } from '../errors'
@@ -65,6 +65,10 @@ export function serializeRecord(record: CapabilityRecord): string {
 export function writeCapabilityRecord(record: CapabilityRecord, dir: string, httpPort: number): string {
   mkdirSync(dir, { recursive: true })
   const file = recordPath(dir, httpPort)
-  writeFileSync(file, serializeRecord(record), { encoding: 'ascii' })
+  // 先写临时文件再同目录 rename 原子替换（承上游 capability.py:582-603）：插件在写入
+  // 中途读取不会拿到半截 JSON（插件对空/坏 record 安全重试，但半截内容可能被误读）
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, serializeRecord(record), { encoding: 'ascii' })
+  renameSync(tmp, file)
   return file
 }

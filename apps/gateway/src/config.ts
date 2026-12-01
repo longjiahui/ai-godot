@@ -52,9 +52,11 @@ export function loadConfig(srcDir: string = import.meta.dir, envSource: NodeJS.P
   const anfoDir = path.join(lad, 'anfogame')
 
   const logLevelRaw = envSource['ANFOGAME_LOG_LEVEL']?.trim()
-  const logLevel = logLevelRaw === 'debug' || logLevelRaw === 'info' || logLevelRaw === 'warn' || logLevelRaw === 'error'
-    ? logLevelRaw
-    : 'info'
+  // fail-fast：显式配置非法值启动即抛，不静默回退默认
+  if (logLevelRaw !== undefined && logLevelRaw !== '' && logLevelRaw !== 'debug' && logLevelRaw !== 'info' && logLevelRaw !== 'warn' && logLevelRaw !== 'error') {
+    throw new GatewayError(ErrorCode.BadRequest, `ANFOGAME_LOG_LEVEL 非法: ${logLevelRaw}（须为 debug|info|warn|error）`)
+  }
+  const logLevel: GatewayConfig['logLevel'] = logLevelRaw === 'debug' || logLevelRaw === 'warn' || logLevelRaw === 'error' ? logLevelRaw : 'info'
 
   return {
     repoRoot,

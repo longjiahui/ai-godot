@@ -4,6 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "description": "anfogame gateway：聚合工具面唯一入口（项目实体 / session 记账 / test_run / headless 看护 / godot-ai TS 翻译层）",
+  "engines": {
+    "bun": ">=1.4.0"
+  },
   "scripts": {
     "dev": "bun run src/index.ts",
     "mcp": "bun run src/mcp.ts",

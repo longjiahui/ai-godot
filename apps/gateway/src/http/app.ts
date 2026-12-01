@@ -8,10 +8,10 @@
  * 连接级 session：请求头 x-anfogame-session 携带已存在的 session id（缺省记账为无归属）。
  */
 
-import { timingSafeEqual } from 'node:crypto'
 import { Hono } from 'hono'
 import { getSession, listSessions, queryCalls } from '../db/repos'
 import { err, ok, ErrorCode, type Envelope } from '../errors'
+import { constantTimeEquals } from '../godotai/handshake'
 import type { Runtime } from '../runtime'
 
 function bearer(req: Request): string | null {
@@ -19,15 +19,6 @@ function bearer(req: Request): string | null {
   if (h === null) return null
   const m = /^Bearer\s+(.+)$/i.exec(h.trim())
   return m?.[1]?.trim() ?? null
-}
-
-function constantEq(a: string, b: string): boolean {
-  if (a.length !== b.length) return false
-  try {
-    return timingSafeEqual(Buffer.from(a, 'ascii'), Buffer.from(b, 'ascii'))
-  } catch {
-    return false
-  }
 }
 
 const MAX_LIMIT = 500
@@ -38,7 +29,7 @@ export function buildApp(runtime: Runtime): Hono {
 
   const gatewayTokenGuard = async (c: Parameters<Parameters<Hono['use']>[1]>[0], next: () => Promise<void>): Promise<Response | void> => {
     const token = bearer(c.req.raw)
-    if (cfg.httpToken === null || token === null || !constantEq(token, cfg.httpToken)) {
+    if (cfg.httpToken === null || token === null || !constantTimeEquals(token, cfg.httpToken)) {
       return c.json(err(ErrorCode.AuthRequired, 'gateway token required（fail-closed：未配置或凭证不匹配）'), 401)
     }
     await next()

@@ -12,10 +12,13 @@ import type { ServerWebSocket } from 'bun'
 import type { CapabilityRecord } from './capability'
 import { ErrorCode, GatewayError } from '../errors'
 import { logger } from '../logger'
+import { evaluateLoopback } from './origin-guard'
 import {
   SERVER_VERSION,
   assertFiniteParams,
+  constantTimeEquals,
   expectedClientProof,
+  HandshakeReject,
   newNonce,
   parseAuthHello,
   parseAuthResponse,
@@ -29,7 +32,6 @@ const FRAME_PRE_AUTH_MAX = 8 * 1024
 const FRAME_POST_AUTH_MAX = 4 * 1024 * 1024
 const PENDING_CAP = 32
 const DEFAULT_CALL_TIMEOUT_MS = 10_000
-const MIN_GODOT = { major: 4, minor: 7 }
 
 export interface SessionSnapshot {
   state: 'idle' | 'handshaking' | 'ready'
@@ -58,12 +60,13 @@ interface CommandResponse {
 
 type Ws = ServerWebSocket<LiveSession>
 
+/**
+ * 上游版本门（websocket.py:96-105）：要求 major==4 且 minor>=7，且 minor 后必须是
+ * `.`/`-` 或行尾——拒绝 "4.7abc"、"5.0" 这类形状。
+ */
 function godotAtLeast47(version: string): boolean {
-  const m = /^(\d+)\.(\d+)/.exec(version)
-  if (m === null) return false
-  const major = Number(m[1])
-  const minor = Number(m[2])
-  return major > MIN_GODOT.major || (major === MIN_GODOT.major && minor >= MIN_GODOT.minor)
+  const m = /^4\.(\d+)(?:[.\-]|$)/.exec(version)
+  return m !== null && Number(m[1]) >= 7
 }
 
 /**
@@ -78,6 +81,8 @@ export class LiveSession {
   godotVersion: string | null = null
   projectPath: string | null = null
   readiness: string | null = null
+  /** 断开事件只向端点上报一次（dropSession→close→close 回调会二次进入 handleDown）。 */
+  downNotified = false
 
   private ws: Ws | null = null
   private readonly pending = new Map<string, PendingCall>()
@@ -87,8 +92,7 @@ export class LiveSession {
 
   constructor(
     private readonly capability: CapabilityRecord,
-    private readonly onReady: (s: LiveSession) => void,
-    private readonly onDown: (s: LiveSession, code: number, reason: string) => void
+    private readonly onReady: (s: LiveSession) => void
   ) {
     this.handshakeTimer = setTimeout(() => {
       this.close(1008, 'handshake timeout')
@@ -163,16 +167,18 @@ export class LiveSession {
   }
 
   handleMessage(raw: string): void {
+    // 上游按 UTF-8 字节计帧上限（websocket.py:242），不能用 string.length（UTF-16 code unit）
     if (this.state === 'handshaking') {
-      if (raw.length > FRAME_PRE_AUTH_MAX) {
-        this.close(4002, 'pre-auth frame too large')
+      if (Buffer.byteLength(raw, 'utf8') > FRAME_PRE_AUTH_MAX) {
+        this.close(1009, 'pre-auth frame too large')
         return
       }
       this.handleHandshakeFrame(raw)
       return
     }
-    if (raw.length > FRAME_POST_AUTH_MAX) {
-      logger.warn('godot-ai inbound frame too large, dropped', { length: raw.length })
+    if (Buffer.byteLength(raw, 'utf8') > FRAME_POST_AUTH_MAX) {
+      // 上游 transport 超限即断（websockets max_size），不丢帧续连
+      this.close(1009, 'post-auth frame too large')
       return
     }
     this.handleCommandFrame(raw)
@@ -183,13 +189,13 @@ export class LiveSession {
     try {
       parsed = strictJsonParse(raw)
     } catch (e) {
-      this.close(4003, `malformed handshake JSON: ${e instanceof Error ? e.message : String(e)}`)
+      this.close(1008, `malformed handshake JSON: ${e instanceof Error ? e.message : String(e)}`)
       return
     }
     const frameType = (parsed as Record<string, unknown> | null)?.['type']
     try {
       if (frameType === 'auth_hello') {
-        const hello = parseAuthHello(raw)
+        const hello = parseAuthHello(parsed)
         this.helloClientNonce = hello.client_nonce
         const proof = serverProof(this.capability.websocket, hello.client_nonce, this.serverNonce, SERVER_VERSION)
         // challenge：键集精确 6 键（多一键插件即断连）
@@ -206,15 +212,12 @@ export class LiveSession {
         return
       }
       if (frameType === 'auth_response') {
-        const resp = parseAuthResponse(raw)
+        const resp = parseAuthResponse(parsed)
         if (this.helloClientNonce === null || resp.client_nonce !== this.helloClientNonce) {
           throw new Error('client_nonce 与 auth_hello 不一致')
         }
         if (resp.server_nonce !== this.serverNonce) throw new Error('server_nonce 回显不一致')
-        if (!godotAtLeast47(resp.godot_version)) {
-          this.close(4002, `Godot ${resp.godot_version} < 4.7 not supported`)
-          return
-        }
+        // proof-first（上游刻意先验证再暴露版本门差异，websocket.py:492-498）
         const expected = expectedClientProof(
           this.capability.websocket,
           resp.client_nonce,
@@ -232,11 +235,15 @@ export class LiveSession {
           this.close(4003, 'client_proof mismatch')
           return
         }
-        if (resp.plugin_version !== SERVER_VERSION) {
-          // 版本门（§5）：字符串精确相等；不等则插件 lifecycle 会 BLOCKED，这里主动断开便于重试
-          logger.warn('godot-ai plugin_version mismatch', { plugin: resp.plugin_version, gateway: SERVER_VERSION })
-          this.close(4003, `plugin_version ${resp.plugin_version} != server_version ${SERVER_VERSION}`)
+        if (!godotAtLeast47(resp.godot_version)) {
+          this.close(4002, `Godot ${resp.godot_version} < 4.7 not supported`)
           return
+        }
+        if (resp.plugin_version !== SERVER_VERSION) {
+          // 版本门（§5）字符串精确相等；与上游 server 角色行为对齐（websocket.py:539-543）：
+          // 不断开，由插件 lifecycle 转 BLOCKED 并给出「Choose Replace」可操作出路，
+          // 避免这里主动断开引发重连循环 + 误导性 ws_auth_failed 诊断
+          logger.warn('godot-ai plugin_version mismatch', { plugin: resp.plugin_version, gateway: SERVER_VERSION })
         }
         if (this.liveDuplicate(resp.session_id)) {
           this.close(4001, `duplicate session_id: ${resp.session_id}`)
@@ -258,8 +265,12 @@ export class LiveSession {
         this.onReady(this)
         return
       }
-      this.close(4003, `unexpected frame during handshake: ${String(frameType)}`)
+      this.close(4002, `unexpected frame during handshake: ${String(frameType)}`)
     } catch (e) {
+      if (e instanceof HandshakeReject) {
+        this.close(e.closeCode, `handshake rejected: ${e.message}`)
+        return
+      }
       this.close(4003, `handshake rejected: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
@@ -309,10 +320,10 @@ export class LiveSession {
       pending.reject(new GatewayError(ErrorCode.GodotAI, `${code}: ${message}`, { data: err?.data, readiness }))
       return
     }
-    if (typeof resp.data === 'object' && resp.data !== null && '_deferred' in (resp.data as object)) {
-      // deferred 哨兵：不结算，等待 send_deferred_response 的最终帧（§2.6）
-      return
-    }
+    // 上游 deferred 命令的 {"_deferred": true} 哨兵被 dispatcher 内部消费、从不上线
+    // （dispatcher.gd:264,298-307：tick() 对哨兵跳过自动回包）；最终帧经
+    // send_deferred_response 携带同一 request_id 结算 pending（connection.gd:921-940）。
+    // gateway 只需维持 pending 表到最终帧或响应腿超时（protocol.md §2.6），无哨兵分支。
     pending.resolve({ data: resp.data ?? {}, readiness })
   }
 }
@@ -347,9 +358,18 @@ export class GodotAIEndpoint {
       hostname: '127.0.0.1',
       port: this.wsPort,
       fetch(req, srv) {
-        const session = new LiveSession(self.capability, (s) => self.handleReady(s), (s, code, reason) =>
-          self.handleDown(s, code, reason)
-        )
+        // 回环 origin guard（承上游 origin_guard.py 回环子集）：loopback ≠ 认证，
+        // 先拒 DNS rebinding / 浏览器探活请求，不产生会话
+        if (
+          !evaluateLoopback({
+            host: req.headers.get('host'),
+            origin: req.headers.get('origin'),
+            secFetchSite: req.headers.get('sec-fetch-site')
+          })
+        ) {
+          return new Response('forbidden (loopback origin guard)', { status: 403 })
+        }
+        const session = new LiveSession(self.capability, (s) => self.handleReady(s))
         session.setDuplicateCheck((id) => self.liveSessionIds.has(id))
         const upgraded = srv.upgrade(req, { data: session })
         if (upgraded) return
@@ -362,7 +382,7 @@ export class GodotAIEndpoint {
         },
         message(ws, message) {
           if (typeof message !== 'string') {
-            ws.close(1003, 'binary frames refused')
+            ws.close(1008, 'binary frames refused')
             return
           }
           ws.data.handleMessage(message)
@@ -387,7 +407,8 @@ export class GodotAIEndpoint {
   }
 
   verifyHttpBearer(token: string): boolean {
-    return token === this.capability.http
+    // capability bearer 用常数时间比较（与 gateway token 同标准）
+    return constantTimeEquals(token, this.capability.http)
   }
 
   snapshot(): SessionSnapshot {
@@ -448,7 +469,10 @@ export class GodotAIEndpoint {
   }
 
   private handleReady(s: LiveSession): void {
+    // 二次拨入：先标记新会话再弃旧，旧会话的断开事件不得顶掉新会话/误拒 waiter
+    const prev = this.session
     this.session = s
+    if (prev !== null && prev !== s) this.dropSession('superseded by newer plugin session')
     if (s.sessionId !== null) this.liveSessionIds.add(s.sessionId)
     logger.info('godot-ai session ready', {
       session_id: s.sessionId,
@@ -462,9 +486,13 @@ export class GodotAIEndpoint {
   }
 
   private handleDown(s: LiveSession, code: number, reason: string): void {
+    if (s.downNotified) return
+    s.downNotified = true
     s.disposeLocally()
     if (s.sessionId !== null) this.liveSessionIds.delete(s.sessionId)
-    if (this.session === s) this.session = null
+    // 只有活动会话断开才 fail waiter；被顶掉的旧会话断开不影响新会话
+    if (this.session !== s) return
+    this.session = null
     const waiters = this.readyWaiters.splice(0, this.readyWaiters.length)
     for (const w of waiters) {
       w.waiter.reject(new GatewayError(ErrorCode.EditorDown, `godot-ai 会话断开（close ${String(code)}）: ${reason}`))

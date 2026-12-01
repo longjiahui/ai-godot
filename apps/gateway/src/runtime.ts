@@ -50,7 +50,7 @@ export function buildRuntime(cfgOverride?: Partial<GatewayConfig>): Runtime {
     }
   }
 
-  registerProjectTools(registry, cfg)
+  registerProjectTools(registry)
   registerEditorTools(registry, runtime)
 
   logger.info('gateway runtime built', {

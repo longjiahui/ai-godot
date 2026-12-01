@@ -11,12 +11,14 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { GatewayConfig } from '../config'
+import { localAppData } from '../config'
 import { capabilityDir, generateCapability, writeCapabilityRecord, type CapabilityRecord } from '../godotai/capability'
 import { GodotAIEndpoint, type SessionSnapshot } from '../godotai/session'
 import { ErrorCode, GatewayError } from '../errors'
 import { logger } from '../logger'
 import type { GatewayDb } from '../db/client'
 import { touchProject, type ProjectRow } from '../db/repos'
+import { killProcessTree } from '../godot/bin'
 
 const READY_TIMEOUT_MS = 60_000
 const READINESS_POLL_MS = 1_000
@@ -38,6 +40,8 @@ export class EditorSupervisor {
   private proc: ChildProcess | null = null
   private project: ProjectRow | null = null
   private stopping = false
+  /** start 单飞闸：并发 editor_start 相互杀伤/误报成功（registry 不串行化调用）。 */
+  private starting = false
   private restartTimestamps: number[] = []
   private capability: CapabilityRecord | null = null
   private endpoint: GodotAIEndpoint | null = null
@@ -71,37 +75,51 @@ export class EditorSupervisor {
   }
 
   async start(project: ProjectRow): Promise<SupervisorStatus> {
-    if (!existsSync(path.join(project.path, 'project.godot'))) {
-      throw new GatewayError(ErrorCode.ProjectInvalid, `项目目录缺 project.godot: ${project.path}`)
+    if (this.starting) {
+      throw new GatewayError(ErrorCode.EditorDown, 'editor_start 进行中，拒绝并发启动（先等当前启动完成或 editor_stop）')
     }
-    this.stopIfRunning('switch project')
-
-    const endpoint = this.ensureEndpoint()
-    endpoint.listen()
-
-    this.stopping = false
-    this.project = project
-    this.spawnEditor()
-
+    this.starting = true
     try {
-      await endpoint.waitReady(READY_TIMEOUT_MS)
-    } catch (e) {
-      this.stopIfRunning('editor ready timeout')
-      throw e
+      if (!existsSync(path.join(project.path, 'project.godot'))) {
+        throw new GatewayError(ErrorCode.ProjectInvalid, `项目目录缺 project.godot: ${project.path}`)
+      }
+      await this.stopIfRunning('switch project')
+
+      const endpoint = this.ensureEndpoint()
+      endpoint.listen()
+
+      this.stopping = false
+      this.project = project
+      this.spawnEditor()
+
+      try {
+        await endpoint.waitReady(READY_TIMEOUT_MS)
+      } catch (e) {
+        await this.stopIfRunning('editor ready timeout')
+        throw e
+      }
+
+      // 编辑器启动早期 readiness 可能是 importing；轮询至 ready（已项目预导入，通常很快）
+      try {
+        await this.waitReadinessReady()
+      } catch (e) {
+        // 与 waitReady 超时路径对称：失败即停进程，不留半开状态
+        await this.stopIfRunning('editor readiness timeout')
+        throw e
+      }
+
+      touchProject(this.db, project.id)
+      const st = this.status()
+      logger.info('editor ready', { projectId: project.id, pid: st.pid, readiness: st.session.readiness })
+      return st
+    } finally {
+      this.starting = false
     }
-
-    // 编辑器启动早期 readiness 可能是 importing；轮询至 ready（已项目预导入，通常很快）
-    await this.waitReadinessReady()
-
-    touchProject(this.db, project.id)
-    const st = this.status()
-    logger.info('editor ready', { projectId: project.id, pid: st.pid, readiness: st.session.readiness })
-    return st
   }
 
   async stop(): Promise<void> {
     this.stopping = true
-    this.stopIfRunning('editor_stop')
+    await this.stopIfRunning('editor_stop')
   }
 
   /** godot-ai 命令调用（editor_call 工具与内部轮询共用）。 */
@@ -115,7 +133,7 @@ export class EditorSupervisor {
 
   dispose(): void {
     this.stopping = true
-    this.stopIfRunning('gateway dispose')
+    void this.stopIfRunning('gateway dispose')
     this.endpoint?.stop()
   }
 
@@ -124,7 +142,7 @@ export class EditorSupervisor {
   private ensureEndpoint(): GodotAIEndpoint {
     if (this.endpoint !== null) return this.endpoint
     this.capability = generateCapability()
-    const capDir = capabilityDir(this.localAppData())
+    const capDir = capabilityDir(localAppData())
     const recordFile = writeCapabilityRecord(this.capability, capDir, this.cfg.godotAiHttpPort)
     logger.info('capability record published', { file: recordFile })
     this.endpoint = new GodotAIEndpoint(this.capability, this.cfg.godotAiWsPort, {
@@ -136,15 +154,11 @@ export class EditorSupervisor {
     return this.endpoint
   }
 
-  private localAppData(): string {
-    const lad = process.env['LOCALAPPDATA']?.trim()
-    if (!lad) throw new GatewayError(ErrorCode.BadRequest, 'LOCALAPPDATA 未设置，无法写 capability record')
-    return lad
-  }
-
   private spawnEditor(): void {
+    const project = this.project
+    if (project === null) throw new GatewayError(ErrorCode.Internal, 'spawnEditor 时无活动项目')
     const env = { ...process.env, GODOT_AI_ALLOW_HEADLESS: '1' }
-    const proc = spawn(this.cfg.godotExe, ['--headless', '--editor', '--path', this.project!.path], {
+    const proc = spawn(this.cfg.godotExe, ['--headless', '--editor', '--path', project.path], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -153,6 +167,7 @@ export class EditorSupervisor {
     this.proc = proc
     const pid = proc.pid
     if (pid === undefined) {
+      this.proc = null
       throw new GatewayError(ErrorCode.GodotSpawnFailed, 'headless editor spawn 未返回 pid')
     }
     let errTail = ''
@@ -162,11 +177,18 @@ export class EditorSupervisor {
     proc.stderr?.on('data', (chunk: Buffer) => {
       errTail = (errTail + chunk.toString('utf-8')).slice(-OUT_TAIL_CAP)
     })
-    proc.on('error', (e) => logger.error('headless editor spawn error', String(e)))
-    proc.on('exit', (code, signal) => {
-      const wasCurrent = this.proc === proc
+    proc.on('error', (e) => {
+      // spawn 失败（ENOENT 等）只发 error 不发 exit：按死亡处理，否则 status.running 永久为 true
+      logger.error('headless editor spawn error', String(e))
+      if (this.proc !== proc) return
       this.proc = null
-      if (!wasCurrent) return
+      this.endpoint?.dropSession('editor spawn failed')
+      if (!this.stopping) this.scheduleRestart()
+    })
+    proc.on('exit', (code, signal) => {
+      // 旧代进程的退出事件不得触碰当前引用（换项目后新进程失控/重启失效的根因）
+      if (this.proc !== proc) return
+      this.proc = null
       if (this.stopping) {
         logger.info('headless editor stopped', { pid, code, signal })
         return
@@ -175,7 +197,7 @@ export class EditorSupervisor {
       this.endpoint?.dropSession(`editor process exited (code=${String(code)})`)
       this.scheduleRestart()
     })
-    logger.info('headless editor spawned', { pid, project: this.project!.path })
+    logger.info('headless editor spawned', { pid, project: project.path })
   }
 
   private scheduleRestart(): void {
@@ -227,13 +249,25 @@ export class EditorSupervisor {
     }
   }
 
-  private stopIfRunning(reason: string): void {
+  private async stopIfRunning(reason: string): Promise<void> {
     const proc = this.proc
     this.proc = null
     this.endpoint?.dropSession(reason)
     if (proc === null) return
     if (proc.exitCode === null && proc.signalCode === null) {
-      proc.kill() // Windows = TerminateProcess；只按显式 PID（R6）
+      const pid = proc.pid
+      if (pid !== undefined) {
+        proc.kill() // 即时信号；只按显式 PID（R6）
+        killProcessTree(pid) // Windows 连带子进程树（run_project 派生的游戏进程不留孤儿）
+        // 等待退出（≤3s）：避免新旧编辑器短暂并存争写 .godot 导入缓存
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 3_000)
+          proc.once('exit', () => {
+            clearTimeout(t)
+            resolve()
+          })
+        })
+      }
     }
     logger.info('headless editor stop requested', { reason, pid: proc.pid })
   }

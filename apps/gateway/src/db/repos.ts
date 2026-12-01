@@ -126,17 +126,13 @@ export function queryCalls(db: GatewayDb, q: AuditQuery): ToolCallRow[] {
   if (q.projectId !== undefined) conds.push(sql`${toolCalls.sessionId} IN (SELECT id FROM sessions WHERE project_id = ${q.projectId})`)
   if (q.ok !== undefined) conds.push(eq(toolCalls.ok, q.ok))
   const where = conds.length > 0 ? and(...conds) : undefined
+  // id 作次级排序：分页稳定不重不漏（ts 同秒多条时顺序确定）
   return db.orm
     .select()
     .from(toolCalls)
     .where(where)
-    .orderBy(desc(toolCalls.ts))
+    .orderBy(desc(toolCalls.ts), desc(toolCalls.id))
     .limit(q.limit)
     .offset(q.offset ?? 0)
     .all()
-}
-
-export function countCalls(db: GatewayDb, q: AuditQuery): number {
-  const rows = queryCalls(db, { ...q, limit: 1_000_000, offset: 0 })
-  return rows.length
 }

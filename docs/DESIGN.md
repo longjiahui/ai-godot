@@ -121,17 +121,18 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 
 上游 v4 拓扑是 **插件 = WS 客户端，server = listener**（`connection.gd:346-352` 硬编码拨出）。gateway 按上游协议原样接管 listener 角色，不重写任何 op：ops 真正执行体仍是 vendored GDScript 插件。完整协议规格（含全部 file:line 证据）见 [apps/gateway/docs/protocol.md](../apps/gateway/docs/protocol.md)，要点：
 
-1. **capability 发布**：gateway 自生成 `{version:1, http, websocket, instance_nonce}`（http=URL-safe 令牌、websocket=64 位小写 hex、两者必异），写 `%LOCALAPPDATA%\godot-ai\capabilities\http-<http_port>.json`（≤1024B、恰四键、无反斜杠——插件侧校验极严，Windows 下目录固定不可 env 覆盖）。
-2. **发现**：插件生命周期读 record → 带 `Authorization: Bearer <http>` 探活 `GET /godot-ai/status`（响应 `ws_port` + `instance_id==instance_nonce`，≤8KiB）→ 版本/端口匹配才拨 WS。
-3. **四步握手**（5s 超时，键集精确 6/12/3）：`auth_hello → auth_challenge → auth_response → handshake_ack`。HMAC-SHA256，key=64 hex 字符串的 **ASCII 字节**（非解码 32 字节），转录=域串+每值 `\n<UTF-8字节数>:<值>`（int 十进制；project_path 按原串不规范化）；server proof 域 `godot-ai-ws-v2/server-proof`，client proof 域 `godot-ai-ws-v2/client-proof`（11 值定序，gateway 重算校验）。版本门=字符串精确相等（gateway `server_version` 恒 `4.4.2` = vendored 插件版本），Godot <4.7 拒连，重复 session_id close 4001。
-4. **命令信封**：`{request_id, command, params?}` → `{request_id, status, data, error?, readiness, error_watermark?}`；deferred 命令回 `_deferred` 哨兵后异步补终帧（pending 表按 request_id 结算/超时作废）；出站参数前置拒绝非有限数（JS stringify 会静默变 null）；入站严格 JSON（手写解析器拒重复键——Bun reviver this 绑定不可靠）。
-5. **就绪判定** = handshake_ack 发送成功且会话 publish；supervisor 再轮询 `get_editor_state` 至 `readiness=ready` 才返回。
+1. **capability 发布**：gateway 自生成 `{version:1, http, websocket, instance_nonce}`（http=URL-safe 令牌、websocket=64 位小写 hex、两者必异），写 `%LOCALAPPDATA%\godot-ai\capabilities\http-<http_port>.json`（≤1024B、恰四键、无反斜杠——插件侧校验极严，Windows 下目录固定不可 env 覆盖）。写盘为 temp 文件 + 同目录 rename 原子替换（承上游），插件读不到半截 record；上游的 PortClaim 锁与连接预算等纵深件 gateway 暂未实现（loopback + HMAC bearer 主鉴权仍在）。
+2. **发现**：插件生命周期读 record → 带 `Authorization: Bearer <http>` 探活 `GET /godot-ai/status`（响应 `ws_port` + `instance_id==instance_nonce`，≤8KiB；字段为上游投影的必需子集，插件对其余字段全部容忍）→ 版本/端口匹配才拨 WS。bearer 比较用常数时间比较（与 gateway token 同标准）。
+3. **四步握手**（5s 超时，键集精确 6/12/3）：`auth_hello → auth_challenge → auth_response → handshake_ack`。HMAC-SHA256，key=64 hex 字符串的 **ASCII 字节**（非解码 32 字节），转录=域串+每值 `\n<UTF-8字节数>:<值>`（int 十进制；project_path 按原串不规范化）；server proof 域 `godot-ai-ws-v2/server-proof`，client proof 域 `godot-ai-ws-v2/client-proof`（11 值定序，gateway 重算校验，proof-first 校验后才暴露版本门）。入站校验 fail-closed：session_id 按上游 1-128 + 字符集（长项目目录名的 slug 不被误拒）、`editor_pid≥0`、`server_launch_mode` 字符集；close code 对齐上游分流——1008 帧形状/字段域/JSON 非法、4002 协议版本或帧阶段不符或 Godot<4.7、4003 nonce/proof 失败、4001 重复 session_id；帧上限按 UTF-8 字节计（预认证 8KiB / 认证后 4MiB，超限即断）。版本门=字符串精确相等（gateway `server_version` 恒 `4.4.2` = vendored 插件版本）；mismatch 时 gateway **不断开**（照上游 server 角色），由插件 lifecycle 转 BLOCKED 并给「Choose Replace」可操作出路——主动断开会引发重连循环 + 误导性 ws_auth_failed 诊断。WS 拨入前置回环 origin guard（Host/Origin/Sec-Fetch-Site，承上游 origin_guard.py 回环子集）：loopback ≠ 认证，DNS rebinding 与浏览器探活请求在升级前 403。
+4. **命令信封**：`{request_id, command, params?}` → `{request_id, status, data, error?, readiness, error_watermark?}`；deferred 命令的 `_deferred` 哨兵由插件 dispatcher 内部消费、**从不上线**，最终帧经 `send_deferred_response` 携带同一 request_id 结算 pending（响应腿超时作废）——gateway 不设哨兵分支，只维持 pending 表（protocol.md §2.6）。`editor_call` 内置命令超时表兜上游 deferred 预算（dispatcher.gd:35-51 等的手工投影，上游改表需同步），可用 `timeoutMs` 覆盖，表外命令回落 10s。出站参数前置拒绝非有限数（JS stringify 会静默变 null）；入站严格 JSON（手写解析器拒重复键——Bun reviver this 绑定不可靠）。
+5. **就绪判定** = handshake_ack 发送成功且会话 publish；supervisor 再轮询 `get_editor_state` 至 `readiness=ready` 才返回（轮询超时与握手超时同样收敛为停进程 + 抛错，不留半开状态）。
 
 ### 7.2 headless 看护
 
 - 启动命令：`GODOT_AI_ALLOW_HEADLESS=1 godot --headless --editor --path <project>`（上游唯一 opt-in；版本门 4.7+ 在插件内）。
-- fail-fast：进程意外退出 → 丢弃会话 + 有界重启（5 分钟窗内 3 次，超预算即 E_EDITOR_DOWN 停机）；任何 godot-ai 调用在无就绪会话时抛 `E_EDITOR_DOWN`，不静默降级（R3）。
-- 换项目先停旧实例；一切终止只按 spawn 记录的显式 PID（R6）。
+- fail-fast：进程意外退出 → 丢弃会话 + 有界重启（5 分钟窗内 3 次，超预算即 E_EDITOR_DOWN 停机）；任何 godot-ai 调用在无就绪会话时抛 `E_EDITOR_DOWN`，不静默降级（R3）。spawn 失败（无 pid / ENOENT）只发 `error` 不发 `exit`，按死亡路径处理，避免 `running` 幽灵态。
+- 换项目先停旧实例并等待退出（≤3s）再 spawn，避免新旧编辑器争写 `.godot` 导入缓存；`editor_start` 单飞（并发调用显式拒绝，registry 不串行化调用）。
+- 一切终止以 spawn 记录的显式 PID 为起点（R6，不按镜像名扫杀）；Windows 用 `taskkill /PID <pid> /T /F` 连带终止其子进程树——编辑器经 `run_project` 派生的游戏/测试进程不留孤儿。
 
 ### 7.3 聚合工具面（唯一入口 + 审计）
 
@@ -143,6 +144,6 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 ### 7.4 项目实体与模板
 
 - `Project{id,name,path,createdAt,lastOpenedAt}` + `Session{id,projectId,source,agent,起止}` + `tool_calls` 即 PLAN 机制 5/G3 的落库形态（Drizzle/SQLite，WAL）。
-- `project_create`：模板复制 → 注入 vendored 插件（单一字节来源）→ `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才入库（失败留现场不静默清理）。目标路径监禁（R7）：相对锚定 projectsRoot；绝对路径禁入仓库受保护区；目录已存在且非空拒绝。
-- 模板约定（tests/README 同步）：`res://tests/test_runner.gd`（SceneTree 入口）+ `test_suite.gd`（断言套件）；结束行 `TESTS: <p> passed, <f> failed` + 退出码 0/1——`test_run` 双重判定。
+- `project_create`：模板复制 → 注入 vendored 插件（单一字节来源）→ `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才入库（失败留现场不静默清理）。目标路径监禁（R7）：相对锚定 projectsRoot；绝对路径禁入仓库受保护区；目录已存在且非空拒绝。jail 判定先 resolve 再 **realpath 规范化**（防符号链接/junction 写穿与 Win32 大小写别名；新建目录对最深存在祖先取 realpath）。
+- 模板约定（tests/README 同步）：`res://tests/test_runner.gd`（SceneTree 入口）+ `test_suite.gd`（断言套件）；结束行 `TESTS: <p> passed, <f> failed` + 退出码 0/1——`test_run` 判定 = 退出码 0 + TESTS 摘要 + `failed=0` + **`passed>0`**（无有效测试不给假绿）。`testScript` 强制 `res://` 项目内路径（映射 fs 后过 jail，防项目外任意 GDScript 执行）。子进程输出并发读取、各自有界保留尾部 64KB（超限丢头部，摘要恰在尾部；不做全量累计）。
 - **两条测试通道语义分明**：gateway `test_run`（自 spawn headless，模板约定，不依赖编辑器存活）与上游 `run_tests`（编辑器进程内，找 `McpTestSuite` 子类，带 300s budget 与缓存警告）。模板走前者；生成项目如采用 McpTestSuite 约定则两条皆可用。

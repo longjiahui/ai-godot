@@ -7,14 +7,15 @@ import { beginSession, createProject, getProject, listProjects, queryCalls, reco
 import { ToolRegistry } from '../src/tools/registry'
 import { z } from 'zod'
 import { ErrorCode, GatewayError } from '../src/errors'
+import type { GatewayConfig } from '../src/config'
 
 const dir = mkdtempSync(path.join(tmpdir(), 'anfogame-gw-test-'))
 afterAll(() => {
-  // Windows：WAL 句柄释放有延迟，重试清理；彻底失败不污染测试结果（OS 临时目录兜底）
+  // Windows：WAL 句柄释放有延迟，重试清理；彻底失败留痕（OS 临时目录兜底但不静默）
   try {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  } catch {
-    // ignore
+  } catch (e) {
+    console.warn(`[registry.test] 临时目录清理失败（OS 临时目录兜底）: ${dir}`, e)
   }
 })
 
@@ -63,7 +64,7 @@ describe('ToolRegistry 审计与错误归一', () => {
         throw new GatewayError(ErrorCode.EditorDown, '模拟失联')
       }
     })
-    const ctx = { cfg: {} as never, db, sessionId: null, source: 'http' as const }
+    const ctx = { cfg: {} as GatewayConfig, db, sessionId: null, source: 'http' as const }
 
     const okRec = await reg.execute(ctx, 'echo', { v: 'hi' })
     expect(okRec.ok).toBe(true)

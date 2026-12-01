@@ -1,11 +1,14 @@
 /**
  * test_run：headless 跑项目内置测试（SceneTree 测试脚本）。
- * 判定 = 退出码 0 且输出含 TESTS 摘要且 failed == 0（三者缺一即 E_TEST_FAILED）。
+ * 判定 = 退出码 0 且输出含 TESTS 摘要且 failed == 0 且 passed > 0（缺一即 E_TEST_FAILED；
+ * passed==0 视为「无有效测试」，不给假绿）。
  */
 
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { GatewayConfig } from '../config'
 import { assertProjectDir } from './project'
+import { assertInside } from '../fs/jail'
 import type { ProjectRow } from '../db/repos'
 import { ErrorCode, GatewayError } from '../errors'
 import { resolveGodotExe, runGodot } from './bin'
@@ -27,6 +30,10 @@ export async function runProjectTests(
   testScript = 'res://tests/test_runner.gd'
 ): Promise<TestRunResult> {
   assertProjectDir(project)
+  const scriptFsPath = resolveTestScriptPath(project.path, testScript)
+  if (!existsSync(scriptFsPath)) {
+    throw new GatewayError(ErrorCode.ProjectInvalid, `测试脚本不存在: ${testScript}`)
+  }
   const godotExe = resolveGodotExe(cfg)
 
   const run = await runGodot(godotExe, ['--headless', '--path', project.path, '--script', testScript], {
@@ -37,10 +44,10 @@ export async function runProjectTests(
   const passed = match?.[1] !== undefined ? Number(match[1]) : -1
   const failed = match?.[2] !== undefined ? Number(match[2]) : -1
 
-  if (run.code !== 0 || passed < 0 || failed < 0 || failed > 0) {
+  if (run.code !== 0 || passed < 0 || failed < 0 || failed > 0 || passed === 0) {
     throw new GatewayError(
       ErrorCode.TestFailed,
-      `测试未通过（exit ${run.code}, passed=${String(passed)}, failed=${String(failed)}）: ${project.path}`,
+      `测试未通过（exit ${run.code}, passed=${String(passed)}, failed=${String(failed)}；passed==0 视为无有效测试）: ${project.path}`,
       {
         stdoutTail: run.stdout.slice(-4000),
         stderrTail: run.stderr.slice(-2000)
@@ -60,6 +67,18 @@ export async function runProjectTests(
 
 /** 模板内测试脚本约定路径（docs 同步此约定）。 */
 export const TEMPLATE_TEST_SCRIPT = 'res://tests/test_runner.gd'
+
+/**
+ * R7：测试脚本必须是项目内 res:// 路径（拒绝绝对路径/盘符，防项目外任意 GDScript 执行），
+ * 映射回文件系统路径后再过 jail（`res://../` 逃逸在此拦截）。
+ */
+export function resolveTestScriptPath(projectPath: string, testScript: string): string {
+  if (!testScript.startsWith('res://')) {
+    throw new GatewayError(ErrorCode.BadRequest, `testScript 必须是 res:// 开头的项目内路径: ${testScript}`)
+  }
+  const rel = testScript.slice('res://'.length)
+  return assertInside(projectPath, path.join(projectPath, rel.replaceAll('/', path.sep)))
+}
 
 export function testScriptPath(projectPath: string, resPath: string): string {
   return path.join(projectPath, resPath.replace(/^res:\/\//, '').replaceAll('/', path.sep))
