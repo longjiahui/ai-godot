@@ -17,15 +17,15 @@ function cap(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) + `…（截断）` : text
 }
 
-/** 每次工具调用的运行时上下文（连接级 session 由入口创建；选中态为调用时快照）。 */
+/** 每次工具调用的运行时上下文（连接级 session 由入口创建；boot 绑定项目随上下文携带）。 */
 export interface ToolContext {
   cfg: GatewayConfig
   db: GatewayDb
   sessionId: string | null
   /** 来源驾驶者（审计/ session.source 用） */
   source: 'mcp-stdio' | 'http'
-  /** gateway 全局选中项目（壳经 /selected-project 推送；null = 未选中）。projectId 缺省解析的事实源 */
-  selectedProjectId: string | null
+  /** boot 绑定项目（gateway 单项目实例；全部工具作用于它，session 记账绑定它） */
+  activeProject: { id: string; path: string }
 }
 
 export interface ToolDef {
@@ -33,12 +33,6 @@ export interface ToolDef {
   description: string
   inputSchema: ZodType
   run(ctx: ToolContext, args: unknown): Promise<unknown>
-  /**
-   * 从（已通过 schema 校验的）入参解析工具目标项目 id，用于成功后的 session 项目绑定；
-   * 缺省取显式 projectId 字段。projectId 走「缺省=选中项目」的工具（editor_start/test_run）
-   * 必须提供，否则缺省路径的记账归属丢失。
-   */
-  projectIdFrom?: (args: unknown, ctx: ToolContext) => string | null
 }
 
 export interface ToolCallRecord {
@@ -104,9 +98,7 @@ export class ToolRegistry {
 
     try {
       const data = await def.run(ctx, args)
-      // 项目绑定解析在 execute 内完成（def/args/ctx 都在作用域），record 只负责落账
-      const bindProjectId = def.projectIdFrom !== undefined ? def.projectIdFrom(args, ctx) : extractProjectId(args)
-      this.record(ctx, name, rawArgs, started, { ok: true, resultJson: JSON.stringify(data ?? null) }, bindProjectId)
+      this.record(ctx, name, rawArgs, started, { ok: true, resultJson: JSON.stringify(data ?? null) })
       return { tool: name, ok: true, data, durationMs: Date.now() - started }
     } catch (e) {
       const { code, message } = describeError(e)
@@ -130,8 +122,7 @@ export class ToolRegistry {
     started: number,
     outcome:
       | { ok: true; resultJson: string }
-      | { ok: false; errorCode: string; errorMessage: string },
-    bindProjectId: string | null = null
+      | { ok: false; errorCode: string; errorMessage: string }
   ): void {
     try {
       recordCall(ctx.db, {
@@ -145,21 +136,13 @@ export class ToolRegistry {
         durationMs: Date.now() - started
       })
       if (ctx.sessionId !== null && outcome.ok) {
-        // 项目级工具成功后把 session 绑到首个项目（记账归属，PLAN 机制 5）；
+        // gateway 单项目绑定：成功的工具调用记账归属 boot 项目（PLAN 机制 5）；
         // 绑定失败同样不阻断工具结果（旁路设计）
-        if (bindProjectId !== null) bindSessionProject(ctx.db, ctx.sessionId, bindProjectId)
+        if (ctx.activeProject.id !== '') bindSessionProject(ctx.db, ctx.sessionId, ctx.activeProject.id)
       }
     } catch (e) {
       // 审计写失败不阻断工具结果，但必须留痕（旁路设计，承前代 M1 教训）
       logger.error('audit write failed', { tool: name, error: String(e) })
     }
   }
-}
-
-function extractProjectId(args: unknown): string | null {
-  if (typeof args === 'object' && args !== null && 'projectId' in args) {
-    const v = (args as Record<string, unknown>)['projectId']
-    if (typeof v === 'string' && v !== '') return v
-  }
-  return null
 }

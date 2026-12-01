@@ -20,7 +20,7 @@
 | 层 | 机制 | 锁住 |
 |---|---|---|
 | 编译期 | 壳 import 生成 `paths` 类型 → openapi-fetch 路径字面量方法 | 端点路径 / HTTP 方法 / 工具名枚举 / 查询与头参数 / DTO 形状——写错即 typecheck 红 |
-| 编译期 | AssertEqual 契约锁（client.ts / ws-contract-lock.ts / gateway-tools.contract） | spec 工具枚举 ↔ `TOOL_NAMES`（registry SSOT）；spec ProjectInfo/ProjectCreateOutcome/ProjectPrecheck ↔ IPC 契约（shared/ipc.ts）；spec 信封错误臂键集；WS AuthHello/AuthResponse ↔ handshake.ts 校验类型 |
+| 编译期 | AssertEqual 契约锁（client.ts / ws-contract-lock.ts / gateway-tools.contract） | spec 工具枚举 ↔ `TOOL_NAMES`（registry SSOT）；spec 信封错误臂键集；WS AuthHello/AuthResponse ↔ handshake.ts 校验类型 |
 | 测试期 | [gateway-client-compat.test.ts](../apps/gateway/tests/gateway-client-compat.test.ts)：真 buildApp + 真 SQLite + 壳 GatewayClient（fetch 注入内存直连） | 端到端 wire 一致性：thread 全生命周期 CRUD、callTool 信封 data 透传、x-anfogame-session 头归属、业务错误结构化、401 fail-closed |
 | 测试期 | gateway chat-threads.test / registry.test / protocol.test / handshake.test | 各端点行为、schema strict、WS 帧校验与 HMAC |
 | 运行期 | 壳 unwrapEnvelope（unknown 运行时收窄）+ gateway zod strict / WS strictJsonParse | 契约漂移以结构化错误暴露（E_GATEWAY_BAD_RESPONSE / E_BAD_REQUEST / 1008 关帧），不静默 |
@@ -32,14 +32,13 @@
 - **传输**：`http://127.0.0.1:<port>`（port = 插件发现端口 `ANFOGAME_GODOTAI_HTTP_PORT`，默认 8000，与 vendored 插件 EditorSetting 一致——单实例硬约束）。
 - **鉴权 fail-closed**：除 `GET /health` 外全部需要 `Authorization: Bearer <ANFOGAME_GATEWAY_TOKEN>`；未配置或不匹配 → 401。`/godot-ai/status` 用独立 capability bearer（插件专用，不在壳协议内）。
 - **信封**（全端点 200）：`{ c: 0, data }` | `{ c: <错误码>, data: null, message }`。业务错误 HTTP 200 + 信封；非业务错误 500 + E_INTERNAL；message 仅展示，排障尾迹由 GatewayError.details 并入 message。
-- **错误码全集**：spec `EnvelopeError.c` 枚举（E_BAD_REQUEST / E_AUTH_REQUIRED / E_PROJECT_NOT_FOUND / E_PROJECT_NOT_SELECTED / E_CHAT_THREAD_NOT_FOUND / E_PROJECT_EXISTS / E_PROJECT_INVALID / E_PATH_ESCAPED / E_TEMPLATE_MISSING / E_VENDOR_MISSING / E_PORT_OCCUPIED / E_GODOT_MISSING / E_GODOT_SPAWN_FAILED / E_EDITOR_DOWN / E_TEST_FAILED / E_TIMEOUT / E_GODOT_AI / E_INTERNAL）。
+- **错误码全集**：spec `EnvelopeError.c` 枚举（E_BAD_REQUEST / E_AUTH_REQUIRED / E_CHAT_THREAD_NOT_FOUND / E_PROJECT_INVALID / E_PATH_ESCAPED / E_PORT_OCCUPIED / E_GODOT_MISSING / E_GODOT_SPAWN_FAILED / E_EDITOR_DOWN / E_TEST_FAILED / E_TIMEOUT / E_GODOT_AI / E_INTERNAL）。
 - **端点**：
   - `GET /health`（免鉴权，sidecar 就绪判定）
-  - `GET /tools` · `POST /tools/{name}`（聚合面唯一入口；`x-anfogame-session` 头 = 记账归属；工具名枚举锁 TOOL_NAMES（`test_run / editor_start / editor_stop / editor_status / editor_call`——项目实体管理已收敛壳专用 /projects 面，工具面无 project_*）；入参真实校验 = registry zod；editor_start/test_run 的 projectId 可选：显式入参 > 全局选中项目 > `E_PROJECT_NOT_SELECTED`）
-  - `/projects`（壳专用项目管理面）：`GET`（活跃列表，默认过滤已归档）· `POST`（三模式判别创建：template minimal-2d / empty / register 登记，dir 必填绝对路径走 R7 监禁）· `GET/PATCH/DELETE /projects/{id}`（PATCH 仅 name/description，path 恒不可改，description null=清空；DELETE 硬删级联 threads、session 行悬挂保留；壳 UI 无删除入口）· `POST /projects/{id}/archive`（软删标记，不级联）· `GET /projects/register-precheck?dir=`（只读预检）
-  - `GET/PUT /selected-project`（全局选中项目：内存态单值，壳推送，MCP 工具 projectId 缺省目标；projectId 必须存在且未归档，null=清除）
-  - `POST/GET /chat-threads`（create 必带 projectId，恒项目绑定；list 默认过滤已归档 + `?projectId=`）、`GET /chat-threads/{id}`、`PUT /chat-threads/{id}/snapshot`、`PATCH /chat-threads/{id}`（{title?, archived?} 至少一项；archived=true 软删）、`DELETE /chat-threads/{id}`（thread 1:1 gateway session；删 thread 留 session 行）
+  - `GET /tools` · `POST /tools/{name}`（聚合面唯一入口；`x-anfogame-session` 头 = 记账归属；工具名枚举锁 TOOL_NAMES（`test_run / editor_start / editor_stop / editor_status / editor_call`——gateway 是项目配套，boot env 绑定单项目，全部工具作用于它，无 projectId 入参）；入参真实校验 = registry zod）
+  - `POST/GET /chat-threads`（create 载荷 `{title?}`，projectId 由 gateway stamp = boot 项目；list 默认过滤已归档）、`GET /chat-threads/{id}`、`PUT /chat-threads/{id}/snapshot`、`PATCH /chat-threads/{id}`（{title?, archived?} 至少一项；archived=true 软删）、`DELETE /chat-threads/{id}`（thread 1:1 gateway session；删 thread 留 session 行）
   - `GET /audit`、`GET /sessions`（只读）
+- **多实例语义**：多项目并行 = 每 workspace 一个 gateway 实例（端口对由壳分配并注入 env；DB = `<项目>/.anfogame/gateway.db`；编辑器端口经插件注入补丁的 `GODOT_AI_HTTP_PORT/WS_PORT` env 与实例对齐；capability record 文件名按端口区分）。外部 MCP 接入同用该实例的 env 组合。
 - **工具结果语义**：`POST /tools/{name}` 的 `data` 为该工具返回 JSON（openapi 记为 unknown，registry 校验入参）；壳侧 `callTool` 把信封业务错误转为结构化 outcome（`{ ok:false, errorCode, errorMessage }`）回传模型，`callToolStrict` 上抛 ServiceError 交 IPC 信封。
 
 ## 4. WS 拨入面语义（AsyncAPI 面）

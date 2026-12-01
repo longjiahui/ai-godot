@@ -11,11 +11,11 @@ export type ProjectDialogResult =
         | { mode: 'empty'; name: string; description?: string; dir: string }
         | { mode: 'register'; name: string; description?: string; dir: string; injectPlugin: boolean }
     }
-  | { op: 'edit'; projectId: string; name: string; description: string | null }
+  | { op: 'edit'; path: string; name: string; description: string | null }
 
 export type ProjectDialogProps = {
   /** 编辑模式（提供即编辑：仅 name/description 可改，path 恒不可改） */
-  project?: { id: string; name: string; description: string | null; path: string }
+  project?: { name: string; description: string | null; path: string }
 }
 </script>
 
@@ -54,8 +54,8 @@ const nameTouched = ref(Boolean(props.project))
 const picking = ref(false)
 const submitting = ref(false)
 const prechecking = ref(false)
-/** 登记预检：null = 未预检；hasPlugin 缺失时需用户勾选确认注入（零侵入为默认）。 */
-const precheck = ref<{ valid: boolean; hasProjectGodot: boolean; hasPlugin: boolean } | null>(null)
+/** 登记预检：null = 未预检；hasPlugin/hasPortPatch 缺失时需用户勾选安装（零侵入为默认）。 */
+const precheck = ref<{ valid: boolean; hasProjectGodot: boolean; hasPlugin: boolean; hasPortPatch: boolean } | null>(null)
 const injectPlugin = ref(false)
 const submitError = ref<string | null>(null)
 
@@ -96,7 +96,7 @@ async function runPrecheck(): Promise<void> {
   precheck.value = null
   injectPlugin.value = false
   try {
-    const env = await window.shell.projectRegisterPrecheck(target)
+    const env = await window.shell.projectPrecheck(target)
     if (env.c !== 0) throw new Error(`${env.c}: ${env.message}`)
     precheck.value = env.data
     // 缺 project.godot：提交前显式阻断（fail-fast 前置，避免把无效目录递给 gateway）
@@ -106,7 +106,7 @@ async function runPrecheck(): Promise<void> {
         : '目标目录缺 project.godot（登记要求是 Godot 项目根目录）'
     }
   } catch (e) {
-    precheck.value = { valid: false, hasProjectGodot: false, hasPlugin: false }
+    precheck.value = { valid: false, hasProjectGodot: false, hasPlugin: false, hasPortPatch: false }
     submitError.value = e instanceof Error ? e.message : String(e)
   } finally {
     prechecking.value = false
@@ -144,7 +144,7 @@ async function submit(): Promise<void> {
       const desc = description.value.trim()
       resolve({
         op: 'edit',
-        projectId: props.project.id,
+        path: props.project.path,
         name: name.value.trim(),
         description: desc === '' ? null : desc
       })
@@ -283,14 +283,24 @@ defineExpose<DialogExposed<ProjectDialogResult>>(createDialogExpose<ProjectDialo
               {{ precheck.hasProjectGodot ? '已找到 project.godot（Godot 项目根目录）' : '缺 project.godot（不是 Godot 项目根目录）' }}
             </p>
             <p class="mt-1 text-[11px] leading-4 text-muted-foreground">
-              {{ precheck.hasPlugin ? '已含 godot-ai 插件，登记零改动。' : '未检测到 godot-ai 插件（不注入则 editor_* 工具不可用，试玩/测试不受影响）。' }}
+              {{
+                precheck.hasPlugin
+                  ? precheck.hasPortPatch
+                    ? '已含 godot-ai 配套（插件 + 端口补丁），登记零改动。'
+                    : '已含 godot-ai 插件但缺端口补丁（多项目并行前提），勾选安装即补写一个文件。'
+                  : '未检测到 godot-ai 插件（不安装则 editor_* 工具不可用，试玩/测试不受影响，也不支持多项目并行）。'
+              }}
             </p>
             <label
-              v-if="!precheck.hasPlugin"
+              v-if="!precheck.hasPlugin || !precheck.hasPortPatch"
               class="mt-1.5 flex cursor-pointer items-start gap-1.5 text-[11px] leading-4 text-foreground"
             >
               <input v-model="injectPlugin" type="checkbox" class="mt-0.5 size-3 accent-primary" :disabled="submitting" />
-              <span>注入 godot-ai 插件（将写入 addons/ 目录并改写 project.godot 的插件启用行，随后自动 import）</span>
+              <span>
+                安装/修复 godot-ai 配套（
+                {{ precheck.hasPlugin ? '补写端口补丁一个文件' : '复制插件到 addons/ + 补写 project.godot 插件启用行与端口补丁，并执行一次 headless import' }}
+                ）
+              </span>
             </label>
           </template>
         </div>

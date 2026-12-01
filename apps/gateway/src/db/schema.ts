@@ -1,22 +1,11 @@
 /**
- * Drizzle schema：项目实体 / session 记账 / 工具调用审计（PLAN 机制 5、G3）。
+ * Drizzle schema：session 记账 / 工具调用审计 / 壳内 chat 会话（PLAN 机制 5、G3）。
  * 时间戳统一 ISO 文本（SQLite 直读可调试）；SSOT：本文件是唯一表定义。
+ * 项目注册表不在此库：项目即目录（元数据 = <项目>/.anfogame/project.json，壳 manager 页维护），
+ * 本库随项目配套落在 <项目>/.anfogame/gateway.db；sessions.project_id 为文本 id（无跨库 FK）。
  */
 
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
-
-export const projects = sqliteTable('projects', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  /** 展示描述（可空 = 未填写；UI 编辑 null = 清空） */
-  description: text('description'),
-  /** 绝对路径；本表内唯一 */
-  path: text('path').notNull().unique(),
-  createdAt: text('created_at').notNull(),
-  lastOpenedAt: text('last_opened_at').notNull(),
-  /** 归档时间（软删标记；null = 活跃）。归档不级联；硬删除走 DELETE（级联 threads） */
-  archivedAt: text('archived_at')
-})
 
 export const sessions = sqliteTable('sessions', {
   id: text('id').primaryKey(),
@@ -65,7 +54,6 @@ export const chatThreads = sqliteTable('chat_threads', {
   archivedAt: text('archived_at')
 })
 
-export type ProjectRow = typeof projects.$inferSelect
 export type SessionRow = typeof sessions.$inferSelect
 export type ToolCallRow = typeof toolCalls.$inferSelect
 export type ChatThreadRow = typeof chatThreads.$inferSelect

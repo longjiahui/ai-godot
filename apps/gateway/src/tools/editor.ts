@@ -3,11 +3,9 @@
  * op 契约 SSOT = vendored 上游命令注册表（vendor/godot-ai plugin.gd / docs/TOOLS.md），本文件不复制清单。
  */
 
-import { getProject } from '../db/repos'
 import type { Runtime } from '../runtime'
-import { TOOL_DESCRIPTIONS, editorCallArgs, emptyArgs, projectIdArgs, type EditorCallArgs, type ProjectIdArgs } from './schemas'
-import { projectScopeFrom, resolveToolProjectId } from './project-scope'
-import type { ToolContext, ToolRegistry } from './registry'
+import { TOOL_DESCRIPTIONS, editorCallArgs, emptyArgs, type EditorCallArgs } from './schemas'
+import type { ToolRegistry } from './registry'
 
 /**
  * 长耗时（deferred）命令的响应腿超时表：取上游插件侧 deferred 预算加裕量
@@ -34,11 +32,9 @@ export function registerEditorTools(registry: ToolRegistry, runtime: Runtime): v
   registry.register({
     name: 'editor_start',
     description: TOOL_DESCRIPTIONS.editor_start,
-    inputSchema: projectIdArgs,
-    projectIdFrom: projectScopeFrom,
-    async run(ctx: ToolContext, args: ProjectIdArgs) {
-      const project = getProject(ctx.db, resolveToolProjectId(ctx, args.projectId))
-      return runtime.supervisor.start(project)
+    inputSchema: emptyArgs,
+    async run(_ctx) {
+      return runtime.supervisor.start(runtime.activeProject)
     }
   })
 

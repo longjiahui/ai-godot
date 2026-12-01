@@ -1,43 +1,74 @@
 <script setup lang="ts">
-// 壳主布局：左列（ProjectSelector + SessionSidebar）｜ 舞台（agent chat）｜ 右侧（GamePreview 实机预览）。
-// 全局单源 = useProjects（selectedProjectId 驱动会话列表 / GamePreview / chat）；
-// 启动装配 init()：装载项目 → 恢复持久选中（推送 gateway）→ 装载会话。
-import { onMounted } from 'vue'
+// workspace 页（projectId 窗口绑定）：左列（SessionSidebar）｜ 舞台（agent chat）｜ 右侧（GamePreview）。
+// 项目配套由 main 随窗启动（gateway + editor 常驻，状态徽标经 app:companion-status 推送）；
+// 会话/对话/实机全部绑定本窗项目（不可切换；切换项目 = 回 manager 开别的窗）。
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { CircleDot, LoaderCircle } from 'lucide-vue-next'
 import { AuiProvider } from '@assistant-ui/vue'
 import GamePreview from '@/components/GamePreview.vue'
-import ProjectSelector from '@/components/ProjectSelector.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
 import StageMessages from '@/components/StageMessages.vue'
 import StagePromptInput from '@/components/StagePromptInput.vue'
-import { useProjects } from '@/composables/useProjects'
+import { useWorkspace } from '@/composables/useWorkspace'
 import { useStageChat } from '@/composables/useStageChat'
 
-const { selectedSession, selectedProject, init } = useProjects()
+const { selectedSession, loadSessions } = useWorkspace()
 const { config } = useStageChat()
 
+// 本窗项目 id（窗口绑定；main 侧配套与会话均以此为准）
+const projectId = new URLSearchParams(window.location.search).get('projectId') ?? ''
+
+/** 配套状态（main 广播 app:companion-status，按 projectId 过滤本窗）。 */
+const companion = ref<{ gateway: 'starting' | 'ready' | 'error'; editor: 'starting' | 'ready' | 'error'; detail: string | null }>({
+  gateway: 'starting',
+  editor: 'starting',
+  detail: null
+})
+let unsubStatus: (() => void) | null = null
+const companionText = computed(() => {
+  const parts: string[] = [`gateway ${companion.value.gateway}`, `editor ${companion.value.editor}`]
+  if (companion.value.detail !== null) parts.push(companion.value.detail)
+  return parts.join(' · ')
+})
+const companionOk = computed(() => companion.value.gateway === 'ready' && companion.value.editor === 'ready')
+
 onMounted(() => {
-  void init().catch(() => {
+  unsubStatus = window.shell.onCompanionStatus((status) => {
+    if (status.projectId === projectId) companion.value = { gateway: status.gateway, editor: status.editor, detail: status.detail }
+  })
+  void loadSessions().catch(() => {
     // 装载失败：lastError 已带结构化信息（侧栏横幅展示），不阻塞壳渲染
   })
+})
+onBeforeUnmount(() => {
+  unsubStatus?.()
 })
 </script>
 
 <template>
   <div class="flex h-full flex-col bg-background text-foreground">
     <div class="flex min-h-0 flex-1">
-      <!-- 左列：项目选择器（上） + 会话侧栏（下），同列同宽 -->
+      <!-- 左列：会话侧栏（项目由窗口绑定） -->
       <div class="flex w-64 flex-none flex-col border-r border-border bg-card/40">
-        <ProjectSelector />
         <SessionSidebar />
       </div>
 
       <!-- 舞台整体 = 一整块背景（dark #0B0F14 / light #f5f7fa，随令牌） -->
       <main class="flex min-w-0 flex-1 flex-col bg-background">
+        <!-- 配套状态条（gateway/editor 就绪态；失败显 detail） -->
+        <div
+          class="flex flex-none items-center gap-1.5 px-6 pt-3 text-[11px]"
+          :class="companionOk ? 'text-muted-foreground' : 'text-chart-3'"
+          data-testid="companion-status"
+        >
+          <LoaderCircle v-if="!companionOk && companion.detail === null" class="size-3 animate-spin motion-reduce:animate-none" />
+          <CircleDot v-else class="size-3" aria-hidden="true" />
+          <span>项目配套：{{ companionText }}</span>
+        </div>
+
         <template v-if="selectedSession">
-          <div class="px-6 pb-3 pt-4 text-[11px] text-muted-foreground">
-            当前会话：<span class="text-foreground">
-              {{ selectedProject?.name }} / {{ selectedSession.title }}
-            </span>
+          <div class="px-6 pb-3 pt-2 text-[11px] text-muted-foreground">
+            当前会话：<span class="text-foreground">{{ selectedSession.title }}</span>
           </div>
           <!-- key = session id：切换会话强制重建 stage 子树（composer/滚动/渲染态全部全新） -->
           <AuiProvider :key="selectedSession.id" :config="config">
@@ -46,11 +77,11 @@ onMounted(() => {
           </AuiProvider>
         </template>
         <div v-else class="flex flex-1 items-center justify-center p-6">
-          <p class="text-center text-xs text-muted-foreground">在左侧选择项目与会话</p>
+          <p class="text-center text-xs text-muted-foreground">在左侧选择会话，向 agent 下达指令</p>
         </div>
       </main>
 
-      <!-- 右侧板块：实机游戏预览（Play/Stop 互斥 + 实机 stage，目标 = 全局选中项目） -->
+      <!-- 右侧板块：实机游戏预览（Play/Stop 互斥 + 实机 stage，恒绑定本窗项目） -->
       <GamePreview />
     </div>
   </div>

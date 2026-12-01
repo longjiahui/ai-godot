@@ -1,11 +1,10 @@
 /**
  * GatewayManager：gateway sidecar 生命周期管理（主进程只管生命周期，不承载 gateway 业务——PLAN 组件职责）。
  *
- * 复用优先：本机已有 gateway 实例（/health 活）时直接复用（外部 agent 的 MCP 实例与壳共享，
- * 审计同一库）；未运行才 spawn Bun sidecar。端口 = 插件发现端口（必须与插件 EditorSetting 一致，
- * 硬约束保证单实例）。凭证：壳优先透传 ANFOGAME_GATEWAY_TOKEN（与外部工作流共享同一 token），
- * 未配置时 spawn 路径生成随机 token（仅本壳与子进程共享）；复用路径要求 env 显式配置，否则 fail-fast。
- * 壳退出只终止自己 spawn 的子进程（R6 显式 PID）。
+ * 项目配套语义：**每个 workspace 实例 spawn 自己的 gateway**（端口由壳按实例分配，
+ * DB 指向 <项目>/.anfogame/gateway.db，boot env 绑定项目）——「复用已有实例」分支随
+ * 多项目并行移除（端口隔离后不存在共享实例）。凭证：透传 ANFOGAME_GATEWAY_TOKEN 优先，
+ * 未配置时生成随机 token（仅本壳与子进程共享）。壳退出只终止自己 spawn 的子进程（R6 显式 PID）。
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -21,21 +20,42 @@ const SIDECAR_READY_TIMEOUT_MS = 20_000
 const HEALTH_TIMEOUT_MS = 2_000
 const MAX_LOG_LINE = 500
 
-/** gateway HTTP 端口：与 gateway config.ts 读同一 env、同一缺省（env 契约，两侧同步改动）。 */
-export function resolveHttpPort(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env['ANFOGAME_GODOTAI_HTTP_PORT'] || ''
-  if (raw === '') return 8000
-  const n = Number(raw)
-  if (!Number.isInteger(n) || n <= 0 || n > 65535) {
-    throw new ServiceError('E_GATEWAY_CONFIG', `ANFOGAME_GODOTAI_HTTP_PORT 必须是 1-65535 的整数，得到: ${raw}`)
-  }
-  return n
+export interface GatewayProjectOptions {
+  /** 仓库根（appRoot） */
+  appRoot: string
+  /** 项目配套 DB：<项目>/.anfogame/gateway.db */
+  dbPath: string
+  /** 本实例分配的 HTTP/WS 端口（多项目并行隔离） */
+  httpPort: number
+  wsPort: number
+  /** boot 绑定项目（gateway 单项目实例） */
+  projectId: string
+  projectPath: string
 }
 
-/**
- * 解析 bun 可执行文件：显式 env → PATH 逐目录扫描 → 已知安装位置（fnm 全局 / 官方 ~/.bun）。
- * GUI 启动的壳 PATH 可能缺 fnm multishell 目录，不能只依赖 spawn 'bun'。
- */
+/** 健康探测：/health 200 即存活（无鉴权端点，专为探活设计）。 */
+export async function healthOk(baseUrl: string, timeoutMs = HEALTH_TIMEOUT_MS): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl}/health`, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
+    return res.status === 200
+  } catch {
+    return false
+  }
+}
+
+function pipeLog(stream: NodeJS.ReadableStream, kind: 'stdout' | 'stderr', tail: { value: string }): void {
+  stream.on('data', (chunk: Buffer) => {
+    const text = chunk.toString('utf-8').trim()
+    if (text === '') return
+    const clipped = text.length > MAX_LOG_LINE ? `${text.slice(0, MAX_LOG_LINE)}…` : text
+    tail.value = `${tail.value}\n${clipped}`.slice(-MAX_LOG_LINE * 2)
+    if (kind === 'stdout') logger.info(`[gateway] ${clipped}`)
+    else logger.warn(`[gateway] ${clipped}`)
+  })
+}
+
+/** 解析 bun 可执行文件：显式 env → PATH 逐目录扫描 → 已知安装位置（fnm 全局 / 官方 ~/.bun）。
+ *  GUI 启动的壳 PATH 可能缺 fnm multishell 目录，不能只依赖 spawn 'bun'。 */
 export function resolveBunExe(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env['ANFOGAME_BUN'] || ''
   if (explicit !== '') {
@@ -68,35 +88,14 @@ export function resolveBunExe(env: NodeJS.ProcessEnv = process.env): string {
   )
 }
 
-/** 健康探测：/health 200 即存活（无鉴权端点，专为探活设计）。 */
-export async function healthOk(baseUrl: string, timeoutMs = HEALTH_TIMEOUT_MS): Promise<boolean> {
-  try {
-    const res = await fetch(`${baseUrl}/health`, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
-    return res.status === 200
-  } catch {
-    return false
-  }
-}
-
-function pipeLog(stream: NodeJS.ReadableStream, kind: 'stdout' | 'stderr', tail: { value: string }): void {
-  stream.on('data', (chunk: Buffer) => {
-    const text = chunk.toString('utf-8').trim()
-    if (text === '') return
-    const clipped = text.length > MAX_LOG_LINE ? `${text.slice(0, MAX_LOG_LINE)}…` : text
-    tail.value = `${tail.value}\n${clipped}`.slice(-MAX_LOG_LINE * 2)
-    if (kind === 'stdout') logger.info(`[gateway] ${clipped}`)
-    else logger.warn(`[gateway] ${clipped}`)
-  })
-}
-
 export class GatewayManager {
   private child: ChildProcess | null = null
   private clientPromise: Promise<GatewayClient> | null = null
   private disposed = false
 
-  constructor(private readonly appRoot: string) {}
+  constructor(private readonly opts: GatewayProjectOptions) {}
 
-  /** 幂等 ensure：健康探测 → 复用或 spawn。失败后允许重试（清空 memo）。 */
+  /** 幂等 ensure：spawn 自己的 sidecar（端口隔离，无复用分支）。失败后允许重试（清空 memo）。 */
   ensure(): Promise<GatewayClient> {
     if (this.clientPromise === null) {
       this.clientPromise = this.ensureOnce().catch((e) => {
@@ -107,7 +106,7 @@ export class GatewayManager {
     return this.clientPromise
   }
 
-  /** 壳退出：只终止自己 spawn 的子进程（复用实例归它的启动者管）。 */
+  /** workspace 关闭：终止自己 spawn 的子进程（连带编辑器由 gateway dispose 链完成）。 */
   dispose(): void {
     this.disposed = true
     this.clientPromise = null
@@ -120,34 +119,35 @@ export class GatewayManager {
   }
 
   private async ensureOnce(): Promise<GatewayClient> {
-    const port = resolveHttpPort()
-    const baseUrl = `http://127.0.0.1:${String(port)}`
-    if (await healthOk(baseUrl)) {
-      const token = process.env['ANFOGAME_GATEWAY_TOKEN'] || ''
-      if (token === '') {
-        throw new ServiceError(
-          'E_GATEWAY_TOKEN_REQUIRED',
-          `检测到已有 gateway 实例（${baseUrl}），但壳未配置 ANFOGAME_GATEWAY_TOKEN，无法复用；` +
-            '设置该 env（与实例一致）后重启壳，或结束已有 gateway 进程'
-        )
-      }
-      logger.info('gateway: 复用已有实例', { baseUrl })
-      return new GatewayClient({ baseUrl, token })
-    }
-    return this.spawnSidecar(port, baseUrl)
+    if (this.disposed) throw new ServiceError('E_GATEWAY_UNAVAILABLE', 'workspace 正在退出，不再启动 gateway sidecar')
+    return await this.spawnSidecar()
   }
 
-  private spawnSidecar(port: number, baseUrl: string): GatewayClient | Promise<GatewayClient> {
-    if (this.disposed) throw new ServiceError('E_GATEWAY_UNAVAILABLE', '壳正在退出，不再启动 gateway sidecar')
+  private spawnSidecar(): GatewayClient | Promise<GatewayClient> {
     const bunExe = resolveBunExe()
-    const entry = path.resolve(this.appRoot, '..', '..', 'apps', 'gateway', 'src', 'index.ts')
+    const entry = path.resolve(this.opts.appRoot, '..', '..', 'apps', 'gateway', 'src', 'index.ts')
     if (!existsSync(entry)) {
-      throw new ServiceError('E_GATEWAY_ENTRY_MISSING', `gateway 入口不存在: ${entry}（打包形态的 sidecar 落地前，M3 仅支持仓库内运行）`)
+      throw new ServiceError('E_GATEWAY_ENTRY_MISSING', `gateway 入口不存在: ${entry}（打包形态的 sidecar 落地前，仅支持仓库内运行）`)
     }
+    const baseUrl = `http://127.0.0.1:${String(this.opts.httpPort)}`
     const token = process.env['ANFOGAME_GATEWAY_TOKEN'] || randomBytes(32).toString('hex')
-    logger.info('gateway: 启动 sidecar', { bunExe, entry, port })
+    logger.info('gateway: 启动项目配套 sidecar', {
+      bunExe,
+      entry,
+      httpPort: this.opts.httpPort,
+      wsPort: this.opts.wsPort,
+      projectId: this.opts.projectId
+    })
     const child = spawn(bunExe, [entry], {
-      env: { ...process.env, ANFOGAME_GATEWAY_TOKEN: token },
+      env: {
+        ...process.env,
+        ANFOGAME_GATEWAY_TOKEN: token,
+        ANFOGAME_GATEWAY_DB: this.opts.dbPath,
+        ANFOGAME_GODOTAI_HTTP_PORT: String(this.opts.httpPort),
+        ANFOGAME_GODOTAI_WS_PORT: String(this.opts.wsPort),
+        ANFOGAME_ACTIVE_PROJECT_ID: this.opts.projectId,
+        ANFOGAME_ACTIVE_PROJECT_PATH: this.opts.projectPath
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: false
@@ -177,7 +177,7 @@ export class GatewayManager {
   ): Promise<GatewayClient> {
     const deadline = Date.now() + SIDECAR_READY_TIMEOUT_MS
     for (;;) {
-      if (this.disposed) throw new ServiceError('E_GATEWAY_UNAVAILABLE', '壳退出中，放弃等待 gateway 就绪')
+      if (this.disposed) throw new ServiceError('E_GATEWAY_UNAVAILABLE', 'workspace 退出中，放弃等待 gateway 就绪')
       if (exited() !== null) {
         throw new ServiceError(
           'E_GATEWAY_SPAWN_FAILED',

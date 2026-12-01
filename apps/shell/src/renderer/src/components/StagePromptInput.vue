@@ -9,16 +9,16 @@
 import { computed } from 'vue'
 import { ComposerPrimitiveInput, ComposerPrimitiveSend, ComposerPrimitiveCancel } from '@assistant-ui/vue'
 import { SendHorizonal, Square } from 'lucide-vue-next'
-import { useProjects } from '@/composables/useProjects'
+import { ShellError } from '@/lib/shell'
+import { useWorkspace } from '@/composables/useWorkspace'
 import { useStageChat } from '@/composables/useStageChat'
 
-const { selectedProject, selectedSession, switchBlocked } = useProjects()
+const { selectedSession, switchBlocked } = useWorkspace()
 const { state, sendError } = useStageChat()
 
-/** 无项目/无会话/运行锁定 → composer 只读（结构化提示占位说明原因）。 */
-const blocked = computed(() => selectedProject.value === null || selectedSession.value === null)
+/** 无会话/运行锁定 → composer 只读（结构化提示占位说明原因）。 */
+const blocked = computed(() => selectedSession.value === null)
 const placeholder = computed(() => {
-  if (selectedProject.value === null) return '先在左侧选择一个项目…'
   if (selectedSession.value === null) return '先新建或选择一个会话…'
   if (switchBlocked.value) return '会话运行中，等待完成或停止…'
   return '向 agent 下达指令…'

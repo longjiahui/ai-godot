@@ -6,13 +6,12 @@
  * 参数 schema 一律 .strict()（拒绝未知字段）；run 参数类型从 schema 推导，不手写断言。
  */
 
-import path from 'node:path'
 import { z } from 'zod'
 
 /**
  * 聚合工具面名称全集（顺序即注册顺序）；registry 注册面与此对齐。
- * 项目实体面已收敛到壳专用 /projects HTTP 面：MCP/壳内 chat 均在「既有项目」上迭代
- * （建项目/登记是壳 UI 概念，PLAN G2/G4 口径 2026-12-02 收敛）。
+ * gateway 是**项目配套**（boot env 绑定单项目，ANFOGAME_ACTIVE_PROJECT_ID/PATH）：
+ * 全部工具作用于该项目，无 projectId 入参；项目管理面在壳（manager 页）。
  */
 export const TOOL_NAMES = [
   'test_run',
@@ -24,19 +23,8 @@ export const TOOL_NAMES = [
 
 export type ToolName = (typeof TOOL_NAMES)[number]
 
-/** 项目目录绝对路径（register/template 创建目标；相对路径无 cwd 语义，一律拒绝）。 */
-export const projectDirArgs = z
-  .string()
-  .min(1)
-  .refine((v) => path.isAbsolute(v), 'dir 必须是绝对路径')
-
 export const testRunArgs = z
   .object({
-    projectId: z
-      .string()
-      .min(1)
-      .optional()
-      .describe('项目 id；缺省 = gateway 全局选中项目（未选中时报 E_PROJECT_NOT_SELECTED）'),
     testScript: z
       .string()
       .min(1)
@@ -64,20 +52,10 @@ export const editorCallArgs = z
   })
   .strict()
 
-export const projectIdArgs = z
-  .object({
-    projectId: z
-      .string()
-      .min(1)
-      .optional()
-      .describe('项目 id；缺省 = gateway 全局选中项目（未选中时报 E_PROJECT_NOT_SELECTED）')
-  })
-  .strict()
-
 /** 名称 → schema 映射（registry 注册与契约测试共用）。 */
 export const TOOL_SCHEMAS: Readonly<Record<ToolName, z.ZodType>> = {
   test_run: testRunArgs,
-  editor_start: projectIdArgs,
+  editor_start: emptyArgs,
   editor_stop: emptyArgs,
   editor_status: emptyArgs,
   editor_call: editorCallArgs
@@ -86,9 +64,9 @@ export const TOOL_SCHEMAS: Readonly<Record<ToolName, z.ZodType>> = {
 /** 名称 → 描述（MCP tools/list、HTTP /tools 与壳侧 createTool 共用的契约面）。 */
 export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   test_run:
-    '在指定项目上跑 headless 测试（默认 res://tests/test_runner.gd，必须是项目内 res:// 路径；projectId 缺省 = 全局选中项目）。判定 = 退出码 0 且输出含 TESTS 摘要且 failed=0 且 passed>0；失败抛 E_TEST_FAILED（含输出尾迹）。',
+    '在 boot 绑定项目上跑 headless 测试（默认 res://tests/test_runner.gd，必须是项目内 res:// 路径）。判定 = 退出码 0 且输出含 TESTS 摘要且 failed=0 且 passed>0；失败抛 E_TEST_FAILED（含输出尾迹）。',
   editor_start:
-    '启动项目的 headless 编辑器（godot --headless --editor，GODOT_AI_ALLOW_HEADLESS=1；projectId 缺省 = 全局选中项目）并由 gateway 看护常驻，等 godot-ai 会话握手就绪 + readiness=ready 后返回。同一时间只看护一个项目，换项目自动停旧实例。',
+    '启动 boot 绑定项目的 headless 编辑器（godot --headless --editor，GODOT_AI_ALLOW_HEADLESS=1）并由 gateway 看护常驻，等 godot-ai 会话握手就绪 + readiness=ready 后返回。同一时间只看护一个项目。',
   editor_stop: '停止当前被看护的 headless 编辑器（按显式 PID 终止并连带其子进程树，R6）。',
   editor_status: '查询看护状态：编辑器进程 / godot-ai 会话（握手、readiness、编辑器 pid）。',
   editor_call:
@@ -97,4 +75,3 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
 
 export type TestRunArgs = z.infer<typeof testRunArgs>
 export type EditorCallArgs = z.infer<typeof editorCallArgs>
-export type ProjectIdArgs = z.infer<typeof projectIdArgs>

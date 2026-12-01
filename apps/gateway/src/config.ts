@@ -15,10 +15,8 @@ export interface GatewayConfig {
   vendorPluginDir: string
   /** 项目模板目录 */
   templatesDir: string
-  /** SQLite 数据库文件路径 */
+  /** SQLite 数据库文件路径（项目配套数据；壳侧注入 <项目>/.anfogame/gateway.db） */
   dbPath: string
-  /** 新建项目的默认根目录 */
-  projectsRoot: string
   /** HTTP 面（gateway 工具面 + /godot-ai/status）：必须等于插件 EditorSetting godot_ai/http_port */
   godotAiHttpPort: number
   /** WS listener 端口（插件拨入）：必须等于插件 EditorSetting godot_ai/ws_port */
@@ -27,6 +25,10 @@ export interface GatewayConfig {
   httpToken: string | null
   /** 日志等级 */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
+  /** boot 绑定项目 id（壳启动配套时注入；gateway 单项目实例，外部 MCP 同语义） */
+  activeProjectId: string
+  /** boot 绑定项目绝对路径（含 project.godot；启动时校验） */
+  activeProjectPath: string
 }
 
 function env(name: string): string | undefined {
@@ -47,10 +49,6 @@ export function resolveRepoRoot(fromSrcDir: string): string {
 
 export function loadConfig(srcDir: string = import.meta.dir, envSource: NodeJS.ProcessEnv = process.env): GatewayConfig {
   const repoRoot = resolveRepoRoot(srcDir)
-  const lad = envSource['LOCALAPPDATA']?.trim() || undefined
-  if (!lad) throw new GatewayError(ErrorCode.BadRequest, 'LOCALAPPDATA 未设置，无法定位数据目录')
-  const anfoDir = path.join(lad, 'anfogame')
-
   const logLevelRaw = envSource['ANFOGAME_LOG_LEVEL']?.trim()
   // fail-fast：显式配置非法值启动即抛，不静默回退默认
   if (logLevelRaw !== undefined && logLevelRaw !== '' && logLevelRaw !== 'debug' && logLevelRaw !== 'info' && logLevelRaw !== 'warn' && logLevelRaw !== 'error') {
@@ -58,18 +56,30 @@ export function loadConfig(srcDir: string = import.meta.dir, envSource: NodeJS.P
   }
   const logLevel: GatewayConfig['logLevel'] = logLevelRaw === 'debug' || logLevelRaw === 'warn' || logLevelRaw === 'error' ? logLevelRaw : 'info'
 
+  // boot 绑定项目（必填 fail-fast）：gateway 是项目配套，无项目即无启动语义
+  const activeProjectId = envSource['ANFOGAME_ACTIVE_PROJECT_ID']?.trim() || ''
+  const activeProjectPath = envSource['ANFOGAME_ACTIVE_PROJECT_PATH']?.trim() || ''
+  if (activeProjectId === '' || activeProjectPath === '') {
+    throw new GatewayError(
+      ErrorCode.BadRequest,
+      '配套启动缺项目绑定：需要 ANFOGAME_ACTIVE_PROJECT_ID 与 ANFOGAME_ACTIVE_PROJECT_PATH（壳 launch 时注入）'
+    )
+  }
+
   return {
     repoRoot,
     godotExe: envSource['ANFOGAME_GODOT_EXE']?.trim() || path.join(repoRoot, 'tools', 'godot', 'Godot_v4.7.2-stable_win64.exe'),
     vendorPluginDir: envSource['ANFOGAME_VENDOR_PLUGIN_DIR']?.trim() || path.join(repoRoot, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai'),
     templatesDir: envSource['ANFOGAME_TEMPLATES_DIR']?.trim() || path.join(repoRoot, 'templates'),
-    dbPath: envSource['ANFOGAME_GATEWAY_DB']?.trim() || path.join(anfoDir, 'gateway.db'),
-    projectsRoot: envSource['ANFOGAME_PROJECTS_ROOT']?.trim() || path.join(anfoDir, 'projects'),
-    // 默认与 vendored 插件 EditorSettings 缺省一致（8000/9500）；两侧需一致改动
+    dbPath: envSource['ANFOGAME_GATEWAY_DB']?.trim() || path.join(activeProjectPath, '.anfogame', 'gateway.db'),
+    // 默认与 vendored 插件 EditorSettings 缺省一致（8000/9500）；多项目并行由壳按实例分配并经
+    // 插件补丁 env（GODOT_AI_HTTP_PORT/WS_PORT）注入编辑器，两侧需一致改动
     godotAiHttpPort: intEnv2(envSource, 'ANFOGAME_GODOTAI_HTTP_PORT', 8000),
     godotAiWsPort: intEnv2(envSource, 'ANFOGAME_GODOTAI_WS_PORT', 9500),
     httpToken: envSource['ANFOGAME_GATEWAY_TOKEN']?.trim() || null,
-    logLevel
+    logLevel,
+    activeProjectId,
+    activeProjectPath
   }
 }
 

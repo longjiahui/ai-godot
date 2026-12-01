@@ -8,22 +8,12 @@ export const ErrorCode = {
   BadRequest: 'E_BAD_REQUEST',
   /** HTTP 面未配置凭证或凭证不匹配（fail-closed，承前代 F2） */
   AuthRequired: 'E_AUTH_REQUIRED',
-  /** 项目不存在（注册表查无此 id） */
-  ProjectNotFound: 'E_PROJECT_NOT_FOUND',
-  /** 未指定 projectId 且 gateway 无全局选中项目（editor_start / test_run 的缺省解析失败） */
-  ProjectNotSelected: 'E_PROJECT_NOT_SELECTED',
-  /** chat 会话（thread）不存在 */
-  ChatThreadNotFound: 'E_CHAT_THREAD_NOT_FOUND',
-  /** 项目目录已存在且非空 */
-  ProjectExists: 'E_PROJECT_EXISTS',
   /** 项目结构非法或缺关键文件（project.godot / 测试脚本），或 import、boot 冒烟未通过 */
   ProjectInvalid: 'E_PROJECT_INVALID',
+  /** chat 会话（thread）不存在 */
+  ChatThreadNotFound: 'E_CHAT_THREAD_NOT_FOUND',
   /** 路径越狱：目标落在当前项目 path（或禁写区）之外（R7） */
   PathEscaped: 'E_PATH_ESCAPED',
-  /** 模板缺失（仓库 templates/ 不完整） */
-  TemplateMissing: 'E_TEMPLATE_MISSING',
-  /** vendored godot-ai 缺失（vendor/ 未按 VENDORING.md 就位） */
-  VendorMissing: 'E_VENDOR_MISSING',
   /** 端口被占用（capability HTTP 口 / WS listener 口） */
   PortOccupied: 'E_PORT_OCCUPIED',
   /** Godot 二进制缺失 */

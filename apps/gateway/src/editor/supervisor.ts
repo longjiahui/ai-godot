@@ -16,8 +16,7 @@ import { capabilityDir, generateCapability, writeCapabilityRecord, type Capabili
 import { GodotAIEndpoint, type SessionSnapshot } from '../godotai/session'
 import { ErrorCode, GatewayError } from '../errors'
 import { logger } from '../logger'
-import type { GatewayDb } from '../db/client'
-import { touchProject, type ProjectRow } from '../db/repos'
+import type { ActiveProject } from '../runtime'
 import { killProcessTree } from '../godot/bin'
 
 const READY_TIMEOUT_MS = 60_000
@@ -38,7 +37,7 @@ export interface SupervisorStatus {
 
 export class EditorSupervisor {
   private proc: ChildProcess | null = null
-  private project: ProjectRow | null = null
+  private project: ActiveProject | null = null
   private stopping = false
   /** start 单飞闸：并发 editor_start 相互杀伤/误报成功（registry 不串行化调用）。 */
   private starting = false
@@ -46,10 +45,7 @@ export class EditorSupervisor {
   private capability: CapabilityRecord | null = null
   private endpoint: GodotAIEndpoint | null = null
 
-  constructor(
-    private readonly cfg: GatewayConfig,
-    private readonly db: GatewayDb
-  ) {}
+  constructor(private readonly cfg: GatewayConfig) {}
 
   /** 供 HTTP /godot-ai/status 路由使用（未启动时返回 null）。 */
   getEndpoint(): GodotAIEndpoint | null {
@@ -74,7 +70,7 @@ export class EditorSupervisor {
     }
   }
 
-  async start(project: ProjectRow): Promise<SupervisorStatus> {
+  async start(project: ActiveProject): Promise<SupervisorStatus> {
     if (this.starting) {
       throw new GatewayError(ErrorCode.EditorDown, 'editor_start 进行中，拒绝并发启动（先等当前启动完成或 editor_stop）')
     }
@@ -108,7 +104,6 @@ export class EditorSupervisor {
         throw e
       }
 
-      touchProject(this.db, project.id)
       const st = this.status()
       logger.info('editor ready', { projectId: project.id, pid: st.pid, readiness: st.session.readiness })
       return st
@@ -157,7 +152,14 @@ export class EditorSupervisor {
   private spawnEditor(): void {
     const project = this.project
     if (project === null) throw new GatewayError(ErrorCode.Internal, 'spawnEditor 时无活动项目')
-    const env = { ...process.env, GODOT_AI_ALLOW_HEADLESS: '1' }
+    // 端口按实例注入（多项目并行）：插件注入时补丁支持 GODOT_AI_HTTP_PORT/WS_PORT env 覆盖
+    // EditorSettings（其唯一端口源是用户级全局文件，见 vendored client_configurator.gd）
+    const env = {
+      ...process.env,
+      GODOT_AI_ALLOW_HEADLESS: '1',
+      GODOT_AI_HTTP_PORT: String(this.cfg.godotAiHttpPort),
+      GODOT_AI_WS_PORT: String(this.cfg.godotAiWsPort)
+    }
     const proc = spawn(this.cfg.godotExe, ['--headless', '--editor', '--path', project.path], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],

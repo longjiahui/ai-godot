@@ -1,15 +1,11 @@
 /**
- * 全链活体验收脚本（真实付费链路，显式触发）：CDP 驱动真实 Electron 壳（agent 模式，MiniMax M3 写死），
- * 纯壳内走完「选项目 → chat 会话（draft 转正）→ agent 工具调用 → 会话快照持久化 → 项目感知试玩 → 审计记账」。
+ * 全链活体验收脚本（真实付费链路，显式触发）：CDP 驱动真实 Electron（agent 模式，MiniMax M3 写死）。
+ * 链路：launcher 选夹具项目 → 启动（workspace 窗 + 配套后台加载）→ 新建会话 →
+ * editor_status 工具 run → 快照持久化 → 项目感知试玩 → 审计核查（项目级 gateway.db）。
  *
- * 配置来源：%LOCALAPPDATA%\anfogame\agent-llm.json（{ apiKey }；端点/模型已写死 MiniMax CN + MiniMax-M3）。
- * 付费收敛：单次 chat run（editor_status 一次工具调用 + 收尾总结，约 2-4 次模型请求）；除该 run 外无其他 LLM 请求。
- *
- * 场景（chat agent 工具面已无 project_*，在壳注册的项目上迭代）：夹具项目经 smoke-lib 直插 gateway.db；
- * chat 指令 = 「用 editor_status 查看看护状态并一句话总结」（editor_status 免 godot/编辑器，最省）。
- * 试玩段 = GamePreview Play 收编夹具项目（需 tools/godot 下有 stock Godot）。
- *
- * 前置：pnpm --filter @anfogame/shell build；gateway 8000 端口空闲（壳会自己 spawn sidecar）。
+ * 配置来源：%LOCALAPPDATA%\anfogame\agent-llm.json（{ apiKey }）。
+ * 付费收敛：单次 chat run（editor_status 一次工具调用 + 收尾总结，约 2-4 次模型请求）。
+ * 前置：pnpm --filter @anfogame/shell build；stock Godot 就位（试玩段）。
  * 运行：node scripts/chat-agent-smoke.mjs
  */
 
@@ -18,34 +14,23 @@ import { openSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createCdp, createReporter, connectWs, fixtureProject, killTree, pickCdpPort, repoDir, shellDir, waitForCdpPage } from './smoke-lib.mjs'
+import { connectPage, createReporter, fixtureProject, killTree, pickCdpPort, seedLauncherPaths, shellDir } from './smoke-lib.mjs'
 
 const cfgPath = join(process.env.LOCALAPPDATA ?? '', 'anfogame', 'agent-llm.json')
 const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) // { apiKey }
-const mainLogPath = join(repoDir, 'scripts', '.agent-smoke-main.log')
 
 const { report, results } = createReporter()
-
-function fail(msg) {
-  console.error(`[SMOKE FAIL] ${msg}`)
-  try {
-    const log = readFileSync(mainLogPath, 'utf-8')
-    const tail = log.split('\n').slice(-60).join('\n')
-    console.error(`--- main 进程日志尾迹（${mainLogPath}，最后 60 行）---`)
-    console.error(tail)
-  } catch {
-    console.error('（无 main 日志）')
-  }
-  finish(1)
-}
 
 let electron = null
 
 function finish(code) {
-  if (electron !== null && electron.pid !== undefined) {
-    killTree(electron.pid)
-  }
+  if (electron !== null && electron.pid !== undefined) killTree(electron.pid)
   process.exit(code)
+}
+
+function fail(msg) {
+  console.error(`[SMOKE FAIL] ${msg}`)
+  finish(1)
 }
 
 async function main() {
@@ -54,48 +39,55 @@ async function main() {
   const fixture = fixtureProject('agent-smoke')
 
   console.log(`=== 全链活体验收（CDP ${String(CDP_PORT)}，MiniMax M3 写死） ===`)
-  const logFd = openSync(mainLogPath, 'w')
   electron = spawn('npx electron .', {
     cwd: shellDir,
-    env: {
-      ...process.env,
-      ANFOGAME_CHAT_MODE: 'agent',
-      ANFOGAME_CHAT_API_KEY: cfg.apiKey,
-      ANFOGAME_CDP_PORT: String(CDP_PORT)
-      // 启动无自动收编（原型重写后 App 不再 auto-embed）；试玩为 GamePreview 显式 Play
-    },
-    stdio: ['ignore', logFd, logFd],
+    env: { ...process.env, ANFOGAME_CHAT_MODE: 'agent', ANFOGAME_CHAT_API_KEY: cfg.apiKey, ANFOGAME_CDP_PORT: String(CDP_PORT) },
+    stdio: 'ignore',
     shell: true
   })
-  console.log(`electron pid: ${String(electron.pid)}（main 日志 → ${mainLogPath}）`)
+  console.log(`electron pid: ${String(electron.pid)}`)
 
-  const page = await waitForCdpPage(CDP_HTTP, fail, 60000)
-  const ws = await connectWs(page.webSocketDebuggerUrl)
-  const { evaluate, waitFor } = createCdp(ws, fail)
+  // 0. launcher 页就绪 → 预种清单 → 重载 → 行出现
+  let { evaluate, waitFor } = await connectPage(CDP_HTTP, 'page=launcher')
+  await waitFor('launcher 页挂载', `document.querySelector('[data-testid="launcher-create"]') !== null`, 40000)
+  await seedLauncherPaths({ evaluate }, [fixture.dir])
+  ;({ evaluate, waitFor } = await connectPage(CDP_HTTP, 'page=launcher'))
+  await waitFor(
+    '夹具项目行出现',
+    `(() => {
+      const rows = [...document.querySelectorAll('[data-testid="launcher-row"]')]
+      return rows.some((r) => r.textContent.includes(${JSON.stringify(fixture.name)}) && r.textContent.includes('启动'))
+    })()`,
+    15000
+  )
+  report('manager 页：夹具项目登记入列', true)
 
-  // 0. 布局挂载 + gateway sidecar 就绪（init 装载项目列表）
-  await waitFor('项目选择器就绪', `document.querySelector('[data-testid="project-selector"]') !== null`, 40000)
-  report('壳启动（agent 模式，gateway sidecar 随 init 拉起）', true)
-
-  // 1. 选项目（全局选中 → 推送 gateway = MCP 缺省目标；会话列表 reload）
-  await evaluate(`document.querySelector('[data-testid="project-selector"]').click()`)
-  await waitFor('项目对话框打开', `document.querySelector('[data-testid="project-option"]') !== null`, 20000)
+  // 1. 启动项目 → workspace 窗（gateway spawn + editor_start 后台常驻）
   await evaluate(`(() => {
-    const rows = [...document.querySelectorAll('[data-testid="project-option"]')]
+    const rows = [...document.querySelectorAll('[data-testid="launcher-row"]')]
     const hit = rows.find((r) => r.textContent.includes(${JSON.stringify(fixture.name)}))
-    if (hit === undefined) return false
-    hit.click()
+    hit.querySelector('[data-testid="launcher-launch"]').click()
     return true
   })()`)
-  await waitFor('对话框关闭（选中生效）', `document.querySelector('[data-testid="project-option"]') === null`, 10000)
-  report('全局选中夹具项目（selectedProjectId 单源 + gateway 推送）', true)
+  const wsPage = await waitForCdpPage(CDP_HTTP, fail, 30000, `projectId=${fixture.projectId}`)
+  if (!wsPage.url.includes(`projectId=${fixture.projectId}`)) fail(`workspace 窗 projectId 不匹配: ${wsPage.url}`)
+  ;({ evaluate, waitFor } = await connectPage(CDP_HTTP, `projectId=${fixture.projectId}`))
+  report('启动项目（workspace 窗 + 配套 boot 绑定）', true)
 
-  // 2. 新建 draft 会话（转正前置）
+  // 2. 新建 draft 会话
+  await waitFor('session 新建可用', `(() => { const b = document.querySelector('[data-testid="session-new"]'); return b !== null && !b.disabled })()`, 20000)
   await evaluate(`document.querySelector('[data-testid="session-new"]').click()`)
-  await waitFor('draft 会话出现', `document.querySelector('[data-testid="session-row"]') !== null`, 10000)
+  await waitFor(
+    'draft 会话出现',
+    `(() => {
+      const row = document.querySelector('[data-testid="session-row"]')
+      return row !== null && row.textContent.includes('新会话')
+    })()`,
+    10000
+  )
   report('draft 会话创建 + 选中', true)
 
-  // 3. chat 下发（唯一 LLM run，付费收敛点）：editor_status 免 godot，agent 走一次工具调用后收尾
+  // 3. chat 下发（唯一 LLM run，付费收敛点）：editor_status 免 godot，单工具调用后收尾
   const prompt = '请调用 editor_status 工具查看当前看护状态，然后用一句话总结结果。除这一个工具外不要调用其他工具。'
   await evaluate(`(() => {
     const input = document.querySelector('[data-testid="composer-input"]')
@@ -107,7 +99,7 @@ async function main() {
   await evaluate(`document.querySelector('[data-testid="composer-send"]').click()`)
   report('chat 下发（editor_status 单工具）', true)
 
-  // 4. 工具卡（M3 reasoning 模型：思考/收尾可能慢，窗口放宽到 420s，每 60s 心跳）
+  // 4. 工具卡（M3 reasoning 模型收尾可能慢：窗口 420s，60s 心跳）
   {
     const deadline = Date.now() + 420_000
     let card = null
@@ -127,7 +119,7 @@ async function main() {
       if (Date.now() > deadline) fail('editor_status 工具卡超时未出现')
       await sleep(1500)
     }
-    report('editor_status 工具卡出现（经 gateway 聚合面，projectId 会话注入）', true)
+    report('editor_status 工具卡出现（gateway 聚合面，boot 绑定项目）', true)
   }
 
   // 5. run 收敛（completed）：切回发送态 + 无错误条
@@ -146,13 +138,13 @@ async function main() {
     report('run 收敛无错误条（completed）', noError === true)
   }
 
-  // 6. 会话快照持久化：thread 列表非空 + select 回投影非空（SSOT = gateway SQLite 往返证明）
+  // 6. 会话快照持久化：thread 列表/详情往返 + 项目绑定断言（SSOT = 项目级 gateway.db）
   const picked = await evaluate(`(async () => {
     const r = await window.shell.chatThreadsSelect((await window.shell.chatThreadsList()).data[0].id)
     return r.c === 0 ? { title: r.data.thread.title, count: r.data.messages.length, projectId: r.data.thread.projectId } : { error: r.c + ': ' + r.message }
   })()`)
   report(
-    '会话快照持久化（SQLite 落盘 + 投影往返 + 项目绑定）',
+    '会话快照持久化（项目级 SQLite 往返 + 项目绑定）',
     typeof picked.count === 'number' && picked.count >= 2 && picked.projectId === fixture.projectId,
     `「${picked.title ?? '?'}」投影 ${String(picked.count ?? 0)} 条 / project=${String(picked.projectId ?? '?').slice(0, 8)}`
   )
@@ -166,15 +158,15 @@ async function main() {
   await waitFor('停止（回到 Play 态）', `document.querySelector('[data-testid="preview-play"]') !== null`, 15000)
 
   killTree(electron.pid)
-  console.log('[electron] 已退出，开始审计核查（gateway SQLite 只读）')
+  console.log('[electron] 已退出，开始审计核查（项目级 gateway.db 只读）')
 
-  // 8. 审计核查：sessions(source=http,agent=shell-chat) + tool_calls(editor_status ok=1) + chat_threads 快照/项目绑定
+  // 8. 审计核查：sessions(agent=shell-chat) + tool_calls(editor_status ok=1) + chat_threads 快照/项目绑定
   let audit
   try {
-    const db = new DatabaseSync(join(process.env.LOCALAPPDATA ?? '', 'anfogame', 'gateway.db'), { readOnly: true })
+    const db = new DatabaseSync(join(fixture.dir, '.anfogame', 'gateway.db'), { readOnly: true })
     const sessions = db.prepare("select count(*) as n from sessions where agent = 'shell-chat'").get()
     const calls = db.prepare("select tool, ok from tool_calls where tool = 'editor_status' order by ts desc limit 4").all()
-    const threads = db.prepare('select project_id, title, snapshot is not null as has_snap, length(snapshot) as bytes from chat_threads order by updated_at desc limit 3').all()
+    const threads = db.prepare('select project_id, snapshot is not null as has_snap, length(snapshot) as bytes from chat_threads order by updated_at desc limit 3').all()
     db.close()
     audit = { sessions, calls, threads }
   } catch (e) {
@@ -188,7 +180,7 @@ async function main() {
   report('快照落库核查（snapshot 非空 + project_id 绑定）', snapSaved, JSON.stringify(audit.threads)?.slice(0, 160))
 
   const allPass = results.every((r) => r.pass)
-  console.log(allPass ? '[SMOKE PASS] 全链活体验收全部通过（选项目 → chat 工具 → 快照 → 试玩 → 审计）' : '[SMOKE FAIL] 存在失败项')
+  console.log(allPass ? '[SMOKE PASS] 全链活体验收全部通过（launcher → 项目配套 → chat 工具 → 快照 → 试玩 → 审计）' : '[SMOKE FAIL] 存在失败项')
   process.exit(allPass ? 0 : 1)
 }
 

@@ -40,15 +40,15 @@ pnpm test           # 单测（shell vitest + gateway bun test）
 
 ## gateway（M1）
 
-聚合工具面唯一入口：session 记账 / test_run / headless 看护 / godot-ai TS 翻译层；项目管理面（/projects，壳专用）与全局选中项目通道（/selected-project）同在 HTTP 面上。机制见 [docs/DESIGN.md](docs/DESIGN.md)；TS 协议规格见 [apps/gateway/docs/protocol.md](apps/gateway/docs/protocol.md)。
+**项目配套聚合面**（gateway boot env 绑定单项目，随项目启动）：session 记账 / test_run / headless 看护 / godot-ai TS 翻译层。机制见 [docs/DESIGN.md](docs/DESIGN.md)；TS 协议规格见 [apps/gateway/docs/protocol.md](apps/gateway/docs/protocol.md)。
 
 | 工具 | 说明 |
 |---|---|
-| `test_run` | headless 跑项目内置测试（退出码 + TESTS 摘要双重判定；projectId 缺省 = 全局选中项目） |
-| `editor_start` / `editor_stop` / `editor_status` | headless 编辑器看护生命周期（editor_start 同上缺省语义） |
+| `test_run` | headless 跑项目内置测试（退出码 + TESTS 摘要双重判定；恒作用于 boot 绑定项目） |
+| `editor_start` / `editor_stop` / `editor_status` | headless 编辑器看护生命周期（editor_start 同上绑定） |
 | `editor_call` | godot-ai 插件命令通用翻译（契约 SSOT = 上游 docs/TOOLS.md） |
 
-项目实体管理（创建三模式：minimal-2d 模板 / 空项目 / 登记已有目录；编辑 / 归档 / 删除）走 `/projects` HTTP 面，壳专用（MCP 工具面已不含 project_*，外部 agent 在壳注册的项目上迭代）。HTTP 面鉴权 fail-closed：未设 `ANFOGAME_GATEWAY_TOKEN` 时除 `/health`、`/godot-ai/status` 外全部 401。端口默认 8000（HTTP）/ 9500（WS listener），必须与插件 EditorSetting `godot_ai/http_port` / `godot_ai/ws_port` 一致。
+项目管理（创建三模式：minimal-2d 模板 / 空项目 / 登记已有目录；编辑 / 移除出列表）在**壳 manager 页**（主进程注册表，项目即目录：元数据 `<项目>/.anfogame/project.json`，配套数据随项目）。多项目并行 = 多 gateway 实例（壳按实例分配端口；编辑器端口经插件注入补丁的 env 对齐）。外部 MCP 接入需按项目设 env：`ANFOGAME_GODOTAI_HTTP_PORT/WS_PORT`、`ANFOGAME_ACTIVE_PROJECT_ID/PATH`、`ANFOGAME_GATEWAY_DB`。HTTP 面鉴权 fail-closed：未设 `ANFOGAME_GATEWAY_TOKEN` 时除 `/health`、`/godot-ai/status` 外全部 401。
 
 ## 壳（M0）
 

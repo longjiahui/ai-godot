@@ -10,16 +10,6 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 
 const DDL = `
-CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  description TEXT,
-  path TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL,
-  last_opened_at TEXT NOT NULL,
-  archived_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects (last_opened_at);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   project_id TEXT,

@@ -1,110 +1,19 @@
 /**
- * 项目实体 / session / 审计的仓储层（Drizzle）。
- * 路径在本层统一 resolve 为绝对路径（SSOT：注册表里的 path 恒为规范绝对路径）。
+ * session 记账 / chat threads / 审计仓储层（Drizzle）。
+ * 项目注册表不在此库：项目即目录（元数据 = <项目>/.anfogame/project.json，壳 manager 页维护）；
+ * 本库随项目配套落在 <项目>/.anfogame/gateway.db；sessions.project_id 为文本 id（无跨库 FK）。
  */
 
 import { randomUUID } from 'node:crypto'
 import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm'
-import path from 'node:path'
 import type { GatewayDb } from './client'
 import { ErrorCode, GatewayError } from '../errors'
-import { chatThreads, projects, sessions, toolCalls, type ChatThreadRow, type ProjectRow, type SessionRow, type ToolCallRow } from './schema'
+import { chatThreads, sessions, toolCalls, type ChatThreadRow, type SessionRow, type ToolCallRow } from './schema'
 
-export type { ChatThreadRow, ProjectRow, SessionRow, ToolCallRow } from './schema'
+export type { ChatThreadRow, SessionRow, ToolCallRow } from './schema'
 
 function nowIso(): string {
   return new Date().toISOString()
-}
-
-function resolvePath(p: string): string {
-  return path.resolve(p)
-}
-
-export async function createProject(
-  db: GatewayDb,
-  input: { name: string; path: string; description?: string | null }
-): Promise<ProjectRow> {
-  const row: ProjectRow = {
-    id: randomUUID(),
-    name: input.name,
-    description: input.description ?? null,
-    path: resolvePath(input.path),
-    createdAt: nowIso(),
-    lastOpenedAt: nowIso(),
-    archivedAt: null
-  }
-  try {
-    await db.orm.insert(projects).values(row)
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    if (msg.includes('UNIQUE')) {
-      throw new GatewayError(ErrorCode.ProjectExists, `项目路径已注册: ${row.path}`)
-    }
-    throw e
-  }
-  return row
-}
-
-export function getProject(db: GatewayDb, id: string): ProjectRow {
-  const row = db.orm.select().from(projects).where(eq(projects.id, id)).get()
-  if (!row) throw new GatewayError(ErrorCode.ProjectNotFound, `项目不存在: ${id}`)
-  return row
-}
-
-/** 未归档项目；查无或已归档同语义（选中/建会话等活跃场景用）。 */
-export function getActiveProject(db: GatewayDb, id: string): ProjectRow {
-  const row = getProject(db, id)
-  if (row.archivedAt !== null) {
-    throw new GatewayError(ErrorCode.ProjectInvalid, `项目已归档: ${row.name}（${id}）`)
-  }
-  return row
-}
-
-export function getProjectByPath(db: GatewayDb, pathValue: string): ProjectRow | undefined {
-  return db.orm.select().from(projects).where(eq(projects.path, resolvePath(pathValue))).get()
-}
-
-export function listProjects(db: GatewayDb, opts?: { includeArchived?: boolean }): ProjectRow[] {
-  const where = opts?.includeArchived === true ? undefined : isNull(projects.archivedAt)
-  return db.orm.select().from(projects).where(where).orderBy(desc(projects.lastOpenedAt)).all()
-}
-
-/** PATCH 语义：undefined = 不动；description null = 清空。path 恒不可改（注册表身份锚点）。 */
-export function updateProject(
-  db: GatewayDb,
-  id: string,
-  patch: { name?: string; description?: string | null }
-): ProjectRow {
-  const current = getProject(db, id)
-  const set: Partial<ProjectRow> = {}
-  if (patch.name !== undefined && patch.name !== current.name) set.name = patch.name
-  if (patch.description !== undefined && patch.description !== current.description) set.description = patch.description
-  if (Object.keys(set).length > 0) {
-    db.orm.update(projects).set(set).where(eq(projects.id, id)).run()
-  }
-  return getProject(db, id)
-}
-
-/** 归档（软删）：置 archived_at（幂等）；不级联——会话保留，仅列表过滤。 */
-export function archiveProject(db: GatewayDb, id: string): ProjectRow {
-  getProject(db, id)
-  db.orm.update(projects).set({ archivedAt: nowIso() }).where(and(eq(projects.id, id), isNull(projects.archivedAt))).run()
-  return getProject(db, id)
-}
-
-/** 硬删除（契约层保留，无 UI 入口）：级联硬删该项目全部 chat_threads；sessions 行悬挂保留（记账不丢）。 */
-export function deleteProject(db: GatewayDb, id: string): void {
-  getProject(db, id)
-  db.orm.delete(chatThreads).where(eq(chatThreads.projectId, id)).run()
-  db.orm.delete(projects).where(eq(projects.id, id)).run()
-}
-
-export function touchProject(db: GatewayDb, id: string): void {
-  db.orm.update(projects).set({ lastOpenedAt: nowIso() }).where(eq(projects.id, id)).run()
-}
-
-export function projectExistsAt(db: GatewayDb, pathValue: string): boolean {
-  return getProjectByPath(db, pathValue) !== undefined
 }
 
 // ---- sessions ----
@@ -122,7 +31,7 @@ export function getSession(db: GatewayDb, id: string): SessionRow | undefined {
 /** 连接内首个项目操作时绑定（一次即可，后续忽略）。 */
 export function bindSessionProject(db: GatewayDb, sessionId: string, projectId: string): void {
   const row = db.orm.select().from(sessions).where(eq(sessions.id, sessionId)).get()
-  if (!row) throw new GatewayError(ErrorCode.ProjectNotFound, `session 不存在: ${sessionId}`)
+  if (!row) throw new GatewayError(ErrorCode.BadRequest, `session 不存在: ${sessionId}`)
   if (row.projectId === null) {
     db.orm.update(sessions).set({ projectId }).where(eq(sessions.id, sessionId)).run()
   }
@@ -168,17 +77,13 @@ export function getChatThread(db: GatewayDb, id: string): ChatThreadRow {
   return row
 }
 
-export function listChatThreads(
-  db: GatewayDb,
-  opts?: { projectId?: string; includeArchived?: boolean }
-): ChatThreadRow[] {
-  const conds: SQL[] = []
-  if (opts?.projectId !== undefined) conds.push(eq(chatThreads.projectId, opts.projectId))
-  if (opts?.includeArchived !== true) conds.push(isNull(chatThreads.archivedAt))
+export function listChatThreads(db: GatewayDb, opts?: { includeArchived?: boolean }): ChatThreadRow[] {
+  // boot 绑定：本库即当前项目配套库，列表天然单项目；仅归档过滤可调
+  const where = opts?.includeArchived === true ? undefined : isNull(chatThreads.archivedAt)
   return db.orm
     .select()
     .from(chatThreads)
-    .where(conds.length > 0 ? and(...conds) : undefined)
+    .where(where)
     .orderBy(desc(chatThreads.updatedAt))
     .all()
 }

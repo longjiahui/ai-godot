@@ -6,23 +6,25 @@
 ## 1. 仓库布局
 
 ```
-apps/shell          Electron 壳（electron-vite + Vue 3 + TS；M0 窗口收编 + M3 chat 骨架）
-  src/main          主进程：窗口、Win32 收编、Godot 进程管理、chat 编排（chat/）
+apps/shell          Electron 壳（electron-vite + Vue 3 + TS）：manager 常驻页 + 多 workspace 窗（项目配套）
+  src/main          主进程：窗口流转（launcher/workspace 多实例）、项目配套会话（companion.ts，每窗一套
+                    gateway/编辑器/chat/收编）、项目注册表（projects/registry.ts：三模式创建/登记/
+                    预检/插件端口补丁/project.json）、Win32 收编、chat 编排（chat/）、godot 受限执行
   src/preload       contextBridge API（契约全部来自 src/shared）
-  src/renderer      Vue 界面：原型画布阶段（Tailwind v4 + Lyra 令牌 + dialogs/，旧 M0/M3 组件暂存未挂载）
+  src/renderer      Vue 双页单 bundle：launcher（manager 页）+ workspace（项目壳页），URL query 区分
   src/shared/ipc.ts IPC 通道与载荷的唯一契约（三端共享，零运行时依赖）
-  tests             vitest 纯函数单测（含 chat 投影/折叠/drift 契约）
-apps/gateway        Bun gateway（M1 地基）：聚合工具面唯一入口
+  tests             vitest 纯函数单测（chat 投影/折叠/drift 契约/项目注册表）
+apps/gateway        Bun gateway：项目配套聚合工具面（boot env 绑定单项目，ANFOGAME_ACTIVE_PROJECT_*）
   src/godotai       godot-ai TS 翻译层（capability/握手/WS 会话）
   src/editor        headless 编辑器看护（fail-fast E_EDITOR_DOWN）
-  src/godot         项目生命周期 / test_run / 受限进程执行
-  src/db            Drizzle schema + repos（projects/sessions/tool_calls，SQLite）
+  src/godot         test_run / 受限进程执行
+  src/db            Drizzle schema + repos（sessions/tool_calls/chat_threads；随项目落 .anfogame/gateway.db）
   src/tools         工具注册表（MCP stdio 与 HTTP 两面共用 SSOT）；schemas.ts = 参数契约零依赖导出面（exports "./schema"，壳侧 createTool 派生源）
-  src/http          Hono 聚合面（工具 + 只读审计 + /godot-ai/status）
+  src/http          Hono 聚合面（工具 + chat 会话 + 只读审计 + /godot-ai/status）
   docs/protocol.md  上游 WS 协议规格（全部 file:line 引用）
-templates/minimal-2d 最小 2D 模板（可运行 + 含测试；gateway test_run 的判定源）
+templates/minimal-2d 最小 2D 模板（可运行 + 含测试）；templates/empty 极简空项目模板（无测试骨架）
 vendor/godot-ai     vendored 上游（git submodule，tag v4.4.2 锁定；政策见 vendor/VENDORING.md）
-scripts/            仓库辅助脚本（verify-embed.ps1 实机验收）
+scripts/            仓库辅助脚本（活体冒烟 smoke-lib.mjs + mock/agent 两脚本；verify-embed.ps1 实机验收）
 tools/              本地工具（gitignore，不入库）
   godot/            stock Godot 二进制（4.7.2-stable，直用未 vendored）
   demos/platformer  官方 godot-demo-projects 2d/platformer
@@ -32,20 +34,42 @@ docs/               本文档与领域文档（clineSDK.md / assistant-ui/vue.md
 ## 2. 壳骨架
 
 - 构建：electron-vite 6（main/preload/renderer 三段），主进程/preload 输出 CJS，renderer Vite + Vue。
+- **双页单 bundle**：renderer 按 URL query 区分 `page=launcher`（manager：项目发现/CRUD/启动）与
+  `page=workspace&projectId=...`（项目壳：会话/对话/实机，窗口绑定项目不可切换）。launcher 动态
+  import（不加载 assistant-ui/收编链重依赖）。窗口流转：启动 = launcher 窗；「启动项目」= 开
+  workspace 窗（配套随窗启动）；关 workspace 窗 = 停该项目配套；**关 launcher 窗 = 退出整个程序**
+  （含全部配套）。
 - 类型：`tsconfig.node.json`（main/preload/shared/tests，Node 类型）与 `tsconfig.web.json`（renderer，DOM 类型）隔离；`src/preload/index.d.ts` 声明 `window.shell` 全局类型。
 - 安全默认：contextIsolation 开、nodeIntegration 关、sandbox 开、`zoomFactor: 1` 固定（收编坐标换算依赖 CSS px == DIP）。
-- 响应信封：IPC invoke 一律返回 `{ c, data }`（c=0 正常）；业务错误主进程抛 `ServiceError`，由 `handle()` 包装层统一映射为 `{ c: <错误码>, data: null, message }`；非业务错误原样 rethrow。renderer 按 `ErrorCode` 结构化分流，不匹配 message 文案。
+- 响应信封：IPC invoke 一律返回 `{ c, data }`（c=0 正常）；业务错误主进程抛 `ServiceError`，由 `handle()` 包装层统一映射为 `{ c: <错误码>, data: null, message }`；非业务错误原样 rethrow。renderer 按 `ErrorCode` 结构化分流，不匹配 message 文案。workspace 级通道（chat/embed）按 sender 窗口路由到所属配套会话（`companion.byWindow`）。
 
 ## 3. IPC 契约（src/shared/ipc.ts）
 
+manager 页通道（项目注册表在主进程，配套未启动也可用）：
+
 | 通道 | 方向 | 语义 |
 |---|---|---|
-| `shell:embed` | renderer → main (invoke) | 启动 Godot demo 并收编窗口，返回 `EmbedResult` |
-| `shell:release` | renderer → main (invoke) | 解除收编并按 PID 终止 Godot |
-| `shell:stage-rect` | renderer → main (send) | 跟随 div 的矩形上报流（`{streamId, seq, rect}`，DIP 相对内容区；seq 流内单调，latest-wins） |
-| `shell:events` | main → renderer (send) | `embedded` / `floating` / `godot-exit` 生命周期事件 |
+| `project:read-meta` | invoke | 读 `<项目>/.anfogame/project.json`（未登记返回 null） |
+| `project:create` | invoke | 三模式创建（template minimal-2d / empty / register 登记，判别载荷；创建链可达数分钟） |
+| `project:update` | invoke | 更新元数据 `{path, name?, description?(null=清空)}`（path 恒不可改） |
+| `project:precheck` | invoke | 登记预检 `{dir}`：valid/hasProjectGodot/hasPlugin/hasPortPatch |
+| `app:launch-project` | invoke | 启动项目配套并开 workspace 窗 `{path}`；同项目重复启动 = 聚焦已有窗 |
+| `app:running-projects` | invoke | 当前运行中的项目 id 列表（manager 运行中徽标） |
+| `dialog:pick-directory` | invoke | 原生目录选择（openDirectory+createDirectory） |
 
-错误码：`E_GODOT_SPAWN_FAILED` / `E_GODOT_WINDOW_TIMEOUT` / `E_EMBED_FAILED`（收编失败兜底归类）/ `E_NOT_EMBEDDED`。（`E_WIN32_FAILED` 随 SetParent 样式手术方案一并移除——壳侧已不做任何外部样式手术。）
+workspace 页通道（按 sender 窗口路由到所属配套会话）：
+
+| 通道 | 方向 | 语义 |
+|---|---|---|
+| `shell:embed` / `shell:release` | invoke | 实机收编本窗项目 / 解除并按 PID 终止 Godot |
+| `shell:stage-rect` | send | 跟随 div 矩形上报流（streamId+seq 单调，latest-wins） |
+| `shell:events` | send | `embedded`/`floating`/`godot-exit` 生命周期事件 |
+| `chat:send` / `chat:abort` | invoke | 发送/中止 agent run |
+| `chat:events` | send | ChatEvent 流（每事件恒带 threadId；按窗投递） |
+| `chat:threads:list/new/archive/select/rename/delete` | invoke | 会话 CRUD（恒绑定本窗项目；new 载荷 `{title?}`） |
+| `app:companion-status` | send | 项目配套状态（gateway/editor starting|ready|error + detail） |
+
+错误码（壳侧）：`E_GODOT_SPAWN_FAILED` / `E_GODOT_WINDOW_TIMEOUT` / `E_EMBED_FAILED` / `E_NOT_EMBEDDED` / `E_NO_COMPANION`（非 workspace 窗调用 workspace 级通道）/ `E_PLUGIN_PATCH_FAILED` / `E_TIMEOUT` / `E_GODOT_MISSING` 等——renderer 按 code 结构化分流，message 仅展示。（`E_WIN32_FAILED` 随 SetParent 样式手术方案移除。）
 
 ## 4. 窗口收编机制（M0 核心）
 
@@ -123,12 +147,17 @@ renderer 侧跟随接口单点在 `stage/useStageFollow`（Vue 包装）→ `sta
 | `ANFOGAME_GATEWAY_TOKEN` | （未设） | HTTP 面凭证；**未设 = 全部工具/审计路由 401 fail-closed**（承前代 F2） |
 | `ANFOGAME_GODOTAI_HTTP_PORT` | `8000` | gateway HTTP 面 = 插件发现端口（须与 EditorSetting `godot_ai/http_port` 一致） |
 | `ANFOGAME_GODOTAI_WS_PORT` | `9500` | WS listener 端口（须与 EditorSetting `godot_ai/ws_port` 一致） |
-| `ANFOGAME_GATEWAY_DB` | `%LOCALAPPDATA%\anfogame\gateway.db` | SQLite（projects/sessions/tool_calls） |
-| `ANFOGAME_PROJECTS_ROOT` | `%LOCALAPPDATA%\anfogame\projects` | 项目缺省根（模板创建未显式指定目录时的回落；壳 UI 恒显式传目录） |
+| `ANFOGAME_GATEWAY_DB` | `<项目>/.anfogame/gateway.db` | 项目配套 SQLite（sessions/tool_calls/chat_threads；壳 launch 时注入） |
 | `ANFOGAME_VENDOR_PLUGIN_DIR` | `vendor/godot-ai/plugin/addons/godot_ai` | 项目创建/登记注入的插件单一字节来源 |
-| `ANFOGAME_TEMPLATES_DIR` | `templates` | 模板根目录 |
+| `ANFOGAME_TEMPLATES_DIR` | `templates` | 模板根目录（minimal-2d / empty） |
 | `ANFOGAME_GODOT_EXE` | 同壳 | Godot 二进制 |
 | `ANFOGAME_LOG_LEVEL` | `info` | gateway 日志等级（stderr JSON lines；stdout 是 MCP 协议通道，日志永不入内） |
+| `ANFOGAME_ACTIVE_PROJECT_ID` / `ANFOGAME_ACTIVE_PROJECT_PATH` | （必填，壳注入） | **boot 绑定项目**：gateway 单项目实例的全部工具/会话归属；缺失启动即抛 E_BAD_REQUEST |
+
+多项目并行资源隔离（壳按实例注入）：HTTP/WS 端口对（`ANFOGAME_GODOTAI_HTTP_PORT/WS_PORT`，分配自 8100+/9500+ 空闲探测）、
+DB 路径（项目内 `.anfogame/`）、编辑器端口 env（`GODOT_AI_HTTP_PORT/WS_PORT`，经插件注入补丁生效——见 §7.3）。
+capability record 文件名 `http-<port>.json` 已按端口区分（`%LOCALAPPDATA%\godot-ai\capabilities\` 共享目录）。
+外部 MCP 接入按项目 env（上表端口 + ACTIVE_PROJECT + GATEWAY_DB）。
 
 ### 壳 · chat
 
@@ -161,21 +190,23 @@ API key 缺失：不在壳启动期阻塞，首次 `chat:send` 时抛 `E_CHAT_NO
 - 换项目先停旧实例并等待退出（≤3s）再 spawn，避免新旧编辑器争写 `.godot` 导入缓存；`editor_start` 单飞（并发调用显式拒绝，registry 不串行化调用）。
 - 一切终止以 spawn 记录的显式 PID 为起点（R6，不按镜像名扫杀）；Windows 用 `taskkill /PID <pid> /T /F` 连带终止其子进程树——编辑器经 `run_project` 派生的游戏/测试进程不留孤儿。
 
-### 7.3 聚合工具面（唯一入口 + 审计）与项目管理面
+### 7.3 聚合工具面（唯一入口 + 审计；boot 绑定单项目）
 
-- 工具注册表是 SSOT：`test_run / editor_start / editor_stop / editor_status / editor_call`（2026-12-02 收敛：项目实体管理移交壳专用 `/projects` HTTP 面，工具面不再含 `project_*`——建项目/登记是壳 UI 概念，外部 agent 在壳注册的项目上迭代）。MCP stdio（外部 agent）与 HTTP（壳 chat agent 的工具通道）两面共用；HTTP 同步暴露 `GET /tools` 目录。**两个入口都监听插件发现端口**（`http/server.ts` serveGatewayHttp 共享）：capability record 指向 http_port，MCP 模式不开 HTTP 面会让插件探活 401、误判端口被占而永不拨 WS（M2 实测教训）。
-- **全局选中项目**（内存态单值，`Runtime.selectedProjectId`）：壳经 `PUT /selected-project` 推送（null = 清除），`GET /selected-project` 可读。`editor_start`/`test_run` 的 `projectId` 为可选参数：解析顺序 = 显式入参 > 全局选中 > `E_PROJECT_NOT_SELECTED`（fail-fast，单点 `tools/project-scope.ts`）。gateway 重启丢失选中态由壳重推（最终一致）。
-- `editor_call` 是 godot-ai op 的通用翻译口（snake_case 命令名，契约 SSOT = 上游 `vendor/godot-ai/docs/TOOLS.md` 与插件命令注册表，不复制清单）。op 命名空间 = 插件命令注册表（如 `get_editor_state`/`create_script`/`patch_script`/`write_file`/`run_project`/`stop_project`/`run_tests`）；headless 下 `editor_screenshot` 类产空图（渲染分离 R4，截图走 M0 的窗口收编实机通道）。上游对 project.godot 等受保护文件拒直写：项目设置走 `set_project_setting`，输入 action 走 `ensure_action`/`bind_event`。
-- 错误信封的 message 并带 details（GatewayError.details JSON 序列化随行）：外部驾驶者（MCP/HTTP）只看得到 code+message，排障必需的尾迹（stdoutTail 等）不随行会被截断在审计表里（M2 实测教训），超长由 registry RESULT_CAP 截断兜底。完整协议描述与保证矩阵见 [gateway-shell-protocol.md](gateway-shell-protocol.md)；HTTP 面 SSOT = openapi.yml（§8.3 生成管线）。
-- 审计=只记录不拦截（PLAN「只读审计」）：每次工具调用（含失败）记 `tool_calls`（入参/结果截断、错误码、时长）；`GET /audit` 只读查询，按 tool/session/project/ok 过滤。session 记账：MCP 连接=一个 session（首个项目操作回填 project_id，缺省选中路径经 `projectIdFrom` 钩子同样回填）；HTTP 经 `x-anfogame-session` 头归属。
-- 鉴权 fail-closed（F2）：无 `ANFOGAME_GATEWAY_TOKEN` = 工具与审计全 401；`/godot-ai/status` 用独立 capability bearer（插件专用），`/health` 免鉴权。
+- gateway 是**项目配套**：boot env（`ANFOGAME_ACTIVE_PROJECT_ID/PATH`，壳 launch 注入，必填 fail-fast）绑定单项目，全部工具作用于它，无 projectId 入参、无项目实体管理面（manager 页 IPC 直连壳主进程注册表）。工具 SSOT：`test_run / editor_start / editor_stop / editor_status / editor_call`。MCP stdio（外部 agent，按项目 env 接入）与 HTTP（壳内 chat agent 的工具通道）两面共用；HTTP 同步暴露 `GET /tools`。**两个入口都监听插件发现端口**（`http/server.ts` serveGatewayHttp 共享）：capability record 指向 http_port，MCP 模式不开 HTTP 面会让插件探活 401、误判端口被占而永不拨 WS（M2 实测教训）。
+- **多项目并行 = 多 gateway 实例**：端口对由壳按实例分配（空闲探测 8100+/9500+），DB 随项目（`.anfogame/gateway.db`）。插件端口唯一来源是用户级全局 EditorSettings（探查证实无原生覆盖通道）→ **插件注入时补丁**：`client_configurator.gd` 的 `http_port()/ws_port()` 读取链头部插入 env 分支（`GODOT_AI_HTTP_PORT/WS_PORT` 合法值优先），submodule 保持原样（PLAN R2 vendored patch 兜底）；锚点漂移 = `E_PLUGIN_PATCH_FAILED` fail-fast（壳侧测试含真实 vendored 锚点守卫）。gateway spawn 编辑器时注入同值 env，capability record 文件名按端口区分（`http-<port>.json`）→ 实例间不串话。
+- `editor_call` 是 godot-ai op 的通用翻译口（snake_case 命令名，契约 SSOT = 上游 `vendor/godot-ai/docs/TOOLS.md` 与插件命令注册表，不复制清单）。headless 下截图类产空图（渲染分离 R4，看/玩走 M0 窗口收编实机通道）。上游对 project.godot 等受保护文件拒直写：项目设置走 `set_project_setting`，输入 action 走 `ensure_action`/`bind_event`。
+- 错误信封的 message 并带 details（GatewayError.details JSON 序列化随行）：外部驾驶者只看得到 code+message，超长由 registry RESULT_CAP 截断兜底。协议矩阵见 [gateway-shell-protocol.md](gateway-shell-protocol.md)；HTTP 面 SSOT = openapi.yml（contract:gen 管线）。
+- 审计=只记录不拦截：每次工具调用（含失败）记 `tool_calls`；`GET /audit` 按 tool/session/project/ok 过滤。session 记账：MCP 连接=一个 session（成功工具调用回填 boot 项目 id）；HTTP 经 `x-anfogame-session` 头归属。
+- 鉴权 fail-closed（F2）：无 `ANFOGAME_GATEWAY_TOKEN` = 工具与审计全 401；`/godot-ai/status` 用独立 capability bearer；`/health` 免鉴权。
 
-### 7.4 项目实体、归档与模板（/projects HTTP 面）
+### 7.4 项目即目录：注册表与模板（壳主进程单点）
 
-- `Project{id,name,description,path,createdAt,lastOpenedAt,archivedAt}` + `Session{id,projectId,source,agent,起止}` + `tool_calls` 即 PLAN 机制 5/G3 的落库形态（Drizzle/SQLite，WAL）。项目实体管理收敛于壳专用 `/projects` HTTP 面（SSOT = openapi.yml）：list（默认过滤已归档）/get/POST 三模式创建/PATCH（name/description，**path 恒不可改**，description null=清空）/POST archive/DELETE。
-- **归档语义（软删）**：项目与会话（chat_threads）都带 `archived_at`——UI「归档」= 置标记 + 列表默认过滤，**不级联**（归档项目不动其会话行）；真删除保留在契约层且**级联**（`DELETE /projects/{id}` 级联硬删该项目全部 threads，session 行悬挂保留——记账历史不丢；thread DELETE 同语义）。归档管理 UI（已归档列表/恢复/永久删）后续增量。
-- 创建三模式（判别 body）：`template`（minimal-2d：复制 → 注入 vendored 插件（单一字节来源）→ `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才入库，失败留现场不静默清理）；`empty`（templates/empty 极简模板：复制 → 注入 → import，**跳过冒烟与测试骨架**，`smokeMs:null`）；`register`（登记已有 Godot 项目目录：校验 project.godot，零复制零注入为默认，缺插件经壳用户确认后注入 = addon 复制 + project.godot `[editor_plugins]` enabled 行合并改写 + import）。`dir` 必填绝对路径；路径监禁（R7）：绝对路径禁入仓库受保护区；目录已存在且非空拒绝（E_PROJECT_EXISTS）。jail 判定先 resolve 再 **realpath 规范化**（防符号链接/junction 写穿与 Win32 大小写别名；新建目录对最深存在祖先取 realpath）。模板创建不改写 project.godot 的 `config/name`（注册表 name 为展示 SSOT，与登记模式零侵入对称）。
-- chat 会话恒项目绑定（`chat_threads.project_id NOT NULL`，创建时校验项目存在且未归档）；`GET /chat-threads?projectId=` 按项目 reload（侧栏数据源）；`PATCH` 支持 title / archived 归档。
+- **项目即目录**：元数据事实源 = `<项目>/.anfogame/project.json`（`{id: uuid, name, description, path, createdAt}`，登记/创建时由壳主进程写入）；配套数据（gateway.db）同目录；**无中心注册表**——manager 页清单 = localStorage 路径列表（发现过程，`anfogame.project-paths`），元数据逐行 IPC 读盘，失同步以磁盘为准。「移除出列表」即归档（目录与数据不动，重新添加即找回）；真删目录不做 UI。
+- **注册表服务（shell `main/projects/registry.ts`）**：三模式创建（template minimal-2d / empty / register）+ 登记 + 预检（valid/hasProjectGodot/hasPlugin/hasPortPatch）+ 更新（name/description，**path 恒不可改**，description null=清空）+ 插件安装。模板链直接 spawn godot（复制 → 注入插件+端口补丁 → headless import →（minimal-2d 含）boot 冒烟 → 写 project.json；失败留现场不静默清理、不入册）。目录监禁（R7）：绝对路径禁入仓库受保护区；已存在非空 `E_PROJECT_EXISTS`；父目录缺失 `E_PATH_ESCAPED`。模板创建不改写 project.godot 的 `config/name`（project.json name 为展示 SSOT）。
+- **register 边界**：校验 project.godot；`injectPlugin`（=「安装/修复配套」确认）→ 复制缺件 + 端口补丁 +（复制时）import；已含插件但缺补丁 → 仅补写补丁文件（多项目并行前提，manager 页对话框承担确认）；无插件且不注入 → 零侵入登记（editor_* 不可用，试玩/测试不受影响，不支持多并行）。
+- chat 会话恒绑定 boot 项目（`chat_threads.project_id` = boot id）；`GET /chat-threads` 默认过滤已归档；`PATCH` 支持 title / archived（软删标记，无解除归档面）。thread/session 行解耦：删除不动 session 行（记账历史不丢）。
+- 创建三模式（判别载荷，manager 页对话框）：`template`（minimal-2d：复制 → 注入 vendored 插件+端口补丁 → `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才写 project.json，失败留现场不静默清理）；`empty`（templates/empty 极简模板：复制 → 注入 → import，**跳过冒烟与测试骨架**，`smokeMs:null`）；`register`（登记已有 Godot 项目目录：校验 project.godot，零复制零注入为默认，`injectPlugin` 确认后安装配套 = addon 复制 + project.godot enabled 行合并改写 + 端口补丁 + import）。`dir` 必填绝对路径；路径监禁（R7）：绝对路径禁入仓库受保护区；目录已存在且非空拒绝（E_PROJECT_EXISTS）。模板创建不改写 project.godot 的 `config/name`。
+- chat 会话恒绑定 boot 项目（`chat_threads.project_id` = boot id）；`GET /chat-threads` 默认过滤已归档；`PATCH` 支持 title / archived 归档。
 - 模板约定（tests/README 同步）：`res://tests/test_runner.gd`（SceneTree 入口）+ `test_suite.gd`（断言套件）；结束行 `TESTS: <p> passed, <f> failed` + 退出码 0/1——`test_run` 判定 = 退出码 0 + TESTS 摘要 + `failed=0` + **`passed>0`**（无有效测试不给假绿）。`testScript` 强制 `res://` 项目内路径（映射 fs 后过 jail，防项目外任意 GDScript 执行）。子进程输出并发读取、各自有界保留尾部 64KB（超限丢头部，摘要恰在尾部；不做全量累计）。**empty 模板不含测试骨架**：对其 test_run 前需先由 agent 产出测试骨架。
 - **两条测试通道语义分明**：gateway `test_run`（自 spawn headless，模板约定，不依赖编辑器存活）与上游 `run_tests`（编辑器进程内，找 `McpTestSuite` 子类，带 300s budget 与缓存警告）。模板走前者；生成项目如采用 McpTestSuite 约定则两条皆可用。
 
@@ -186,19 +217,22 @@ API key 缺失：不在壳启动期阻塞，首次 `chat:send` 时抛 `E_CHAT_NO
 ### 8.1 架构与数据流
 
 ```
-main：ChatService（chat/chat-service.ts，mode: mock | agent）
+main（每 workspace 一套）：ChatService（chat/chat-service.ts，mode: mock | agent）
   agent   = Cline SDK Agent（@cline/agents 轻量 AgentRuntime，providerId=openai-compatible
             + MiniMax CN 端点/模型写死常量，仅 ANFOGAME_CHAT_API_KEY 走 env）
   mock    = 显式 ANFOGAME_CHAT_MODE=mock 的合成 ChatEvent 流（P0 冒烟专用）
   ↓ SDK 事件经 projectAgentEvent（chat/events.ts 纯函数）投影（threadId 由 emit 单点附加）
-shared/ipc.ts：chat:send / chat:abort / chat:threads:*（invoke）+ chat:events（send）
+shared/ipc.ts：chat:send / chat:abort / chat:threads:*（invoke，按 sender 窗路由）+ chat:events（send，按窗投递）
   + ChatEvent（每事件恒带 threadId）/ChatMessage 契约（三端 SSOT）
   ↓
-renderer：useProjects 全局单源（selectedProjectId / sessions / runningThreadId）
-  useStageChat 订阅 chat:events 按 threadId 分流 → applyChatEvent（chat/projection.ts 纯函数）折叠 → ChatMessage[]
+renderer（workspace 页，窗口绑定项目）：useWorkspace 单源（会话/选中/运行指示）
+  useStageChat 订阅 chat:events（本窗投递）按 threadId 分流 → applyChatEvent（chat/projection.ts 纯函数）折叠 → ChatMessage[]
   → createChatRuntime（chat/runtime.ts 隔离层）组 ExternalStoreAdapter → ExternalStoreRuntimeCore
   → AssistantRuntimeImpl → RuntimeAdapter → AuiConfig → StageMessages/StagePromptInput primitives 渲染
 ```
+
+manager 页（launcher）不经上述链路：项目清单（localStorage + project.json）→ `app:launch-project` →
+main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）。
 
 ### 8.2 机制与取舍
 
@@ -219,16 +253,17 @@ renderer：useProjects 全局单源（selectedProjectId / sessions / runningThre
 
 ### 8.3 gateway 工具面接线与会话持久化（M3 实施）
 
-- **gateway sidecar（main/gateway/manager.ts）**：主进程只管生命周期。复用优先——`GET /health` 探活到已有实例（外部 agent 的 MCP 实例与壳共享同一 gateway，审计同库）直接复用；未运行才 spawn Bun sidecar（`apps/gateway/src/index.ts`）。端口 = 插件发现端口（单实例硬约束）。凭证：壳透传 `ANFOGAME_GATEWAY_TOKEN` 优先；spawn 路径未配置时生成随机 token（仅壳与子进程共享）；复用路径要求 env 显式配置，否则 `E_GATEWAY_TOKEN_REQUIRED` fail-fast。bun 可执行解析：`ANFOGAME_BUN` → PATH 扫描 → `~/.bun/bin` → fnm 全局，均不中 `E_GATEWAY_BUN_MISSING`。就绪轮询 `/health`（20s 超时 fail-fast，含 stderr 尾迹）；壳退出只终止自己 spawn 的子进程（R6 显式 PID）。
+- **gateway sidecar（main/gateway/manager.ts）**：主进程只管生命周期；**每 workspace 实例独立 spawn 自己的 sidecar**（多项目并行，端口/DB/boot 项目 env 全部按实例注入——无「复用已有实例」分支）。凭证：透传 `ANFOGAME_GATEWAY_TOKEN` 优先，未配置生成随机 token（仅壳与子进程共享）。bun 可执行解析：`ANFOGAME_BUN` → PATH 扫描 → `~/.bun/bin` → fnm 全局，均不中 `E_GATEWAY_BUN_MISSING`。就绪轮询 `/health`（20s 超时 fail-fast，含 stderr 尾迹）；workspace 关闭只终止自己 spawn 的子进程（R6 显式 PID）。
 - **统一出站出口（main/gateway/client.ts）**：壳内一切 gateway HTTP 调用单点（业务代码禁裸 fetch），目标恒 loopback、`redirect: 'error'`。信封 `{c,data,message}` 解包唯一在此；非 200/非 JSON/形状违约 fail-fast `E_GATEWAY_BAD_RESPONSE`。工具调用经聚合面 `POST /tools/:name`（与 MCP/HTTP 驾驶者同一审计管线），业务与传输失败都以结构化 `ToolOutcome` 返回（`isError` 工具结果回传模型，run 不因单次失败中断，模型可自纠）；壳 UI 的严格形态（callToolStrict）业务错误上抛交 IPC 信封。
 - **工具契约（chat/gateway-tools.ts）**：executor 返回结构化 outcome，包装为 SDK `{output, isError:true, output:{code,message}}`；schema/description 仍从 `@anfogame/gateway/schema` 派生（P0 契约不变）。electron-vite main 段 `@anfogame/gateway` 加入 bundle 排除名单（exports 指向 TS 源码，external 后 require 无法加载；P0 时 buildGatewayTools 未被引用被 tree-shake 掩盖了该问题）。
 - **agent 装配**：`new Agent({ ..., tools: buildGatewayTools(executor), systemPrompt })`；executor 的 session 归属与 projectId 注入按调用时的当前会话解析（构造时不绑定，会话可切换）。**模型面无项目 id**：gateway-tools 对项目作用域工具（editor_start/test_run）剥掉 projectId 入参（schema 从 SSOT 派生 omit），executor 经 `withProjectScope` 回填会话绑定项目；gateway 侧再以「缺省=全局选中」兜底（双层作用域解析：会话绑定优先，未绑定回落选中）。systemPrompt 为工具面语义简报（会话绑定项目上下文、editor_*/test_run 迭代、res:// 路径监禁、审计归属；不含 project_*——建项目/登记是壳 UI 概念）。
 - **会话持久化（SSOT = gateway SQLite）**：`chat_threads` 表（id/session_id/**project_id**/title/snapshot/archived_at/时间戳），恒项目绑定（创建时校验项目存在且未归档）；一个 thread 1:1 一个 gateway session（`POST /chat-threads` 即 beginSession，source=http/agent=shell-chat，工具调用记账经 `x-anfogame-session` 归属）。快照 = `AgentRuntimeStateSnapshot` 全量 JSON，每次 run 终态整体覆盖（自收敛）；run 前从会话历史 `agent.restore()` 播种。持久化失败不吞（日志留痕）也不改 run 终态。thread 与 session 行解耦：删 thread/删项目保留 session（记账历史不丢）。**归档软删**：`archived_at` 标记 + 列表默认过滤（无解除归档面，管理 UI 后续）；`GET /chat-threads?projectId=` 按项目 reload（侧栏数据源）。渲染投影 = `chat/snapshot.ts` 从快照派生 `ChatMessage[]`（与事件投影同一目标模型；text/reasoning/tool-call 投影，image/file/media 忽略，结构守卫违约 fail-fast）。
 - **gateway HTTP chat-thread 面**：`POST/GET /chat-threads`（create 必带 projectId；list 默认过滤已归档、`?projectId=` 过滤）、`GET /chat-threads/:id`、`PUT /chat-threads/:id/snapshot`、`PATCH /chat-threads/:id`（{title?, archived?} 至少一项）、`DELETE /chat-threads/:id`，全部挂 token guard；body zod `.strict()`。契约模块 `src/http/api.ts`（body schema + DTO 类型）经包导出 `@anfogame/gateway/api` 供壳侧派生类型。app.ts 补 `onError` 统一映射：GatewayError → 200 + 错误信封，非业务错误 → 500 E_INTERNAL（日志留痕）。错误码全集见 openapi.yml EnvelopeError enum（新增 `E_PROJECT_NOT_SELECTED`：未指定 projectId 且无全局选中）。
-- **IPC 面（shared/ipc.ts SSOT）**：`chat:threads:list/new/archive/select/rename/delete`（new 必带 projectId）+ `chat:send/abort/events`；`project:list/select/create/update/archive/register-precheck/test-run` + `dialog:pick-directory`；`shell:embed` 载荷化（缺省 demo / `{projectId}` 项目试玩）。thread/项目写操作在 run 进行中拒绝（`E_CHAT_RUNNING`，与 send 单飞同源）；renderer 侧前置禁用（运行中禁切会话/项目）+ main fail-fast 双保险。
-- **renderer 全局单源（composables/useProjects.ts）**：`selectedProjectId`（localStorage 持久，启动恢复时校验存在且未归档后 `project:select` 推送 gateway）→ 会话列表 reload；`runningThreadId`（ChatEvent threadId 驱动）为侧栏运行指示单源；draft 占位会话生命周期（新建→首条消息 `chatThreadsNew(projectId)` 转正→切走清理）；归档当前选中项目 → 选中清空并推送 gateway null（MCP 缺省目标同步失效）。左列 = ProjectSelector（上）+ SessionSidebar（下，纯会话列表）；项目 CRUD 全在 ProjectSelectDialog（三模式新建/编辑/归档/点击切换）。
-- **项目感知试玩（GamePreview.vue）**：launcher 参数化（`launchGodotDemo` / `launchGodotProject` 共用 spawn 内核）；`EmbedController.embed(PlayTarget)`（demo | project）。试玩 = Play 收编「全局选中项目」按 gateway 注册表 project.path 直启带渲染实例并 `--wid` 收编（不经编辑器、不经 editor_call）；运行态与选中解耦（切项目不打断），floating 降级展示 reason，组件卸载自动 release。stage div 经 stage-follow 帧采样上报矩形（M0 跟随链路复用）。
-- **mock 模式 thread 面**：内存假会话（单一 ephemeral，uniform renderer 契约），不触碰 gateway——mock 冒烟无需 gateway 就绪。
+- **IPC 面（shared/ipc.ts SSOT）**：workspace 级 `chat:threads:list/new/archive/select/rename/delete` + `chat:send/abort/events` + `shell:embed/release/stage-rect/events`（全部按 sender 窗口路由到所属配套会话）；manager 级 `project:read-meta/create/update/precheck` + `app:launch-project/running-projects` + `dialog:pick-directory` + `app:companion-status`（send）。thread 写操作在 run 进行中拒绝（`E_CHAT_RUNNING`，与 send 单飞同源）；renderer 侧前置禁用（运行中禁切会话）+ main fail-fast 双保险。
+- **manager 页数据面（composables/useLauncher.ts）**：项目清单 = localStorage 路径列表（`anfogame.project-paths`）+ 逐行 `project:read-meta`（磁盘事实源 project.json，失同步以磁盘为准）；添加 = 选目录 → precheck → 缺插件/补丁时确认安装 → 写 project.json + 入列；「移除出列表」即归档；启动按钮 = `app:launch-project`（重复启动聚焦已有窗）+ 运行中徽标（`app:running-projects`）。
+- **workspace 绑定（composables/useWorkspace.ts）**：projectId 取自窗口 query（不可切换）；`runningThreadId`（ChatEvent threadId 驱动）为侧栏运行指示单源；draft 占位会话生命周期（新建 → 首条消息 `chatThreadsNew()` 转正（gateway stamp 本窗项目）→ 切走清理）；配套状态徽标消费 `app:companion-status`（gateway/editor starting|ready|error）。
+- **项目感知试玩（workspace GamePreview.vue，每窗独立 EmbedController）**：launcher 参数化（`launchGodotProject` 直启内核）；`EmbedController.embed(PlayTarget)` 恒收编本窗绑定项目（按配套项目目录直启带渲染实例并 `--wid` 收编，不经编辑器）；运行态与页面操作解耦（切会话不打断），floating 降级展示 reason，窗关闭随配套 dispose。stage div 经 stage-follow 帧采样上报矩形（M0 跟随链路复用；多窗各自独立 worker 与时序门）。
+- **mock 模式 thread 面**：内存假会话（单一 ephemeral，uniform renderer 契约），不触碰 gateway——mock 冒烟无需 gateway 就绪（但需 gateway spawn 以列表会话；见 smoke 脚本）。
 - **活体冒烟教训（chat-mock-smoke.mjs）**：CDP 端口随机化（9000-9999 择空闲）——固定端口的僵尸实例会截胡连接，让冒烟驱动一个主进程 IPC 已死的旧实例（症状：UI 在但 invoke 永不 resolve）；退出清理必须 `spawnSync` 同步树杀（异步 spawn + 立即 exit 竞态泄漏）。僵尸清理按可执行路径过滤（`Path -like '*ai-godot*'`），不按镜像名扫杀（R6 同精神）。
 
 ### 8.4 主进程挂死根治（M3 排查定案）

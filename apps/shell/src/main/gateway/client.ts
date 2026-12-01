@@ -13,12 +13,6 @@ import type { components, operations, paths } from '@anfogame/gateway/http-schem
 import { type ToolName } from '@anfogame/gateway/schema'
 import { ServiceError } from '../errors'
 import { logger } from '../logger'
-import type {
-  ProjectCreateOutcome,
-  ProjectInfo,
-  ProjectPrecheck,
-  TestRunResult
-} from '../../shared/ipc'
 
 /** 生成的契约类型（SSOT）。 */
 type components_ = components['schemas']
@@ -38,9 +32,9 @@ export interface GatewayClientOptions {
   fetchImpl?: typeof fetch
 }
 
-/** 默认单请求超时：thread/项目 CRUD 等小请求；长耗时工具调用在方法上显式放大。 */
+/** 默认单请求超时：thread CRUD 等小请求；长耗时工具调用在方法上显式放大。 */
 const DEFAULT_TIMEOUT_MS = 15_000
-/** test_run（gateway 侧 120s）与模板创建链（import 180s + boot 冒烟 60s）的客户端预算。 */
+/** 工具面（test_run 120s 等）的客户端预算。 */
 const LONG_TIMEOUT_MS = 300_000
 
 // ---- 编译期契约锁（AssertEqual：生成类型 ↔ 本仓其他 SSOT，漂移即 typecheck 红）----
@@ -53,20 +47,12 @@ type SpecToolName = NonNullable<operations['callTool']['parameters']>['path'] ex
     : never
   : never
 const _lockToolNames: AssertEqual<ToolName, SpecToolName> = true
-
-/** 项目实体/创建结果/预检：openapi.yml ↔ IPC 契约（shared/ipc.ts，renderer 展示面）。 */
-const _lockProjectInfo: AssertEqual<components_['ProjectInfo'], ProjectInfo> = true
-const _lockProjectOutcome: AssertEqual<components_['ProjectCreateOutcome'], ProjectCreateOutcome> = true
-const _lockProjectPrecheck: AssertEqual<components_['ProjectPrecheck'], ProjectPrecheck> = true
 /** 信封错误臂键集：恒为 c/data(null)/message 三键。 */
 const _lockEnvelopeError: AssertEqual<
   components_['EnvelopeError'],
   { c: components_['EnvelopeError']['c']; data: null; message: string }
 > = true
 void _lockToolNames
-void _lockProjectInfo
-void _lockProjectOutcome
-void _lockProjectPrecheck
 void _lockEnvelopeError
 
 export class GatewayClient {
@@ -119,96 +105,16 @@ export class GatewayClient {
     return outcome.data
   }
 
-  async testRun(projectId: string): Promise<TestRunResult> {
-    const data = await this.callToolStrict('test_run', { projectId })
-    const rec = expectRecord(data)
-    for (const k of ['passed', 'failed', 'exitCode', 'durationMs'] as const) {
-      if (typeof rec[k] !== 'number') throw badResponse(`test_run 返回缺 ${k}`)
-    }
-    if (typeof rec['stdoutTail'] !== 'string' || typeof rec['stderrTail'] !== 'string') {
-      throw badResponse('test_run 返回缺输出尾迹')
-    }
-    return {
-      passed: rec['passed'] as number,
-      failed: rec['failed'] as number,
-      exitCode: rec['exitCode'] as number,
-      durationMs: rec['durationMs'] as number,
-      stdoutTail: rec['stdoutTail'] as string,
-      stderrTail: rec['stderrTail'] as string
-    }
-  }
+  /* ----------------------------- chat threads（专用 HTTP 面，恒绑定 boot 项目） ----------------------------- */
 
-  /* ----------------------------- 项目管理（/projects HTTP 面） ----------------------------- */
-
-  async listProjects(): Promise<ProjectInfo[]> {
-    const { data, response } = await this.client.GET('/projects')
-    const payload = this.unwrapEnvelope<{ projects: components_['ProjectInfo'][] }>(data, response.status)
-    return payload.projects.map(projectInfoOf)
-  }
-
-  async getProject(id: string): Promise<ProjectInfo> {
-    const { data, response } = await this.client.GET('/projects/{id}', { params: { path: { id } } })
-    return projectInfoOf(this.unwrapEnvelope<components_['ProjectInfo']>(data, response.status))
-  }
-
-  async createProject(payload: components_['ProjectCreateBody']): Promise<ProjectCreateOutcome> {
-    const { data, response } = await this.client.POST('/projects', { body: payload })
-    return createOutcomeOf(this.unwrapEnvelope<components_['ProjectCreateOutcome']>(data, response.status))
-  }
-
-  async updateProject(
-    id: string,
-    patch: { name?: string; description?: string | null }
-  ): Promise<ProjectInfo> {
-    const { data, response } = await this.client.PATCH('/projects/{id}', {
-      params: { path: { id } },
-      body: patch
-    })
-    return projectInfoOf(this.unwrapEnvelope<components_['ProjectInfo']>(data, response.status))
-  }
-
-  async archiveProject(id: string): Promise<ProjectInfo> {
-    const { data, response } = await this.client.POST('/projects/{id}/archive', { params: { path: { id } } })
-    return projectInfoOf(this.unwrapEnvelope<components_['ProjectInfo']>(data, response.status))
-  }
-
-  /** 硬删除（契约层保留；壳 UI 当前无入口）。 */
-  async deleteProject(id: string): Promise<void> {
-    const { data, response } = await this.client.DELETE('/projects/{id}', { params: { path: { id } } })
-    this.unwrapEnvelope<unknown>(data, response.status)
-  }
-
-  async precheckRegisterDir(dir: string): Promise<ProjectPrecheck> {
-    const { data, response } = await this.client.GET('/projects/register-precheck', {
-      params: { query: { dir } }
-    })
-    return this.unwrapEnvelope<components_['ProjectPrecheck']>(data, response.status)
-  }
-
-  /* ----------------------------- 全局选中项目 ----------------------------- */
-
-  async selectProject(projectId: string | null): Promise<string | null> {
-    const { data, response } = await this.client.PUT('/selected-project', { body: { projectId } })
-    return this.unwrapEnvelope<components_['SelectedProject']>(data, response.status).projectId
-  }
-
-  async getSelectedProject(): Promise<string | null> {
-    const { data, response } = await this.client.GET('/selected-project')
-    return this.unwrapEnvelope<components_['SelectedProject']>(data, response.status).projectId
-  }
-
-  /* ----------------------------- chat threads（专用 HTTP 面） ----------------------------- */
-
-  async createThread(projectId: string, title?: string): Promise<components_['ChatThreadMeta']> {
-    const body: components_['ChatThreadCreateBody'] = title === undefined ? { projectId } : { projectId, title }
+  async createThread(title?: string): Promise<components_['ChatThreadMeta']> {
+    const body: components_['ChatThreadCreateBody'] = title === undefined ? {} : { title }
     const { data, response } = await this.client.POST('/chat-threads', { body })
     return this.unwrapEnvelope<components_['ChatThreadMeta']>(data, response.status)
   }
 
-  async listThreads(opts?: { projectId?: string }): Promise<components_['ChatThreadMeta'][]> {
-    const { data, response } = await this.client.GET('/chat-threads', {
-      params: { query: opts?.projectId === undefined ? {} : { projectId: opts.projectId } }
-    })
+  async listThreads(): Promise<components_['ChatThreadMeta'][]> {
+    const { data, response } = await this.client.GET('/chat-threads')
     return this.unwrapEnvelope<{ threads: components_['ChatThreadMeta'][] }>(data, response.status).threads
   }
 
@@ -273,59 +179,9 @@ export class GatewayClient {
     throw new ServiceError('E_GATEWAY_BAD_RESPONSE', 'gateway 信封形状违约')
   }
 
-  /** 传输兜底：超时按路径选择（工具/创建链长预算）+ 禁跟随重定向；主进程消息泵永不因 gateway 请求阻塞。 */
+  /** 传输兜底：超时按路径选择（工具面长预算）+ 禁跟随重定向；主进程消息泵永不因 gateway 请求阻塞。 */
   private async timedFetch(req: Request): Promise<Response> {
-    const timeoutMs = req.url.includes('/tools/') || req.url.endsWith('/projects') ? LONG_TIMEOUT_MS : DEFAULT_TIMEOUT_MS
+    const timeoutMs = req.url.includes('/tools/') ? LONG_TIMEOUT_MS : DEFAULT_TIMEOUT_MS
     return this.fetchImpl(req, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
-  }
-}
-
-function expectRecord(v: unknown): Record<string, unknown> {
-  if (typeof v !== 'object' || v === null) throw badResponse('gateway 工具结果不是对象')
-  return v as Record<string, unknown>
-}
-
-function badResponse(detail: string): ServiceError {
-  return new ServiceError('E_GATEWAY_BAD_RESPONSE', `gateway 响应形状违约: ${detail}`)
-}
-
-/** gateway ProjectInfo（生成契约类型）→ IPC ProjectInfo（运行时形状收窄；类型由 AssertEqual 锁定）。 */
-function projectInfoOf(v: unknown): ProjectInfo {
-  const rec = expectRecord(v)
-  for (const k of ['id', 'name', 'path', 'createdAt', 'lastOpenedAt'] as const) {
-    if (typeof rec[k] !== 'string') throw badResponse(`project 实体缺字段 ${k}`)
-  }
-  const description = rec['description']
-  const archivedAt = rec['archivedAt']
-  if (description !== null && typeof description !== 'string') throw badResponse('project 实体 description 形状非法')
-  if (archivedAt !== null && typeof archivedAt !== 'string') throw badResponse('project 实体 archivedAt 形状非法')
-  return {
-    id: rec['id'] as string,
-    name: rec['name'] as string,
-    description: description as string | null,
-    path: rec['path'] as string,
-    createdAt: rec['createdAt'] as string,
-    lastOpenedAt: rec['lastOpenedAt'] as string,
-    archivedAt: archivedAt as string | null
-  }
-}
-
-/** 创建结果（判别 union）运行时收窄（kind 恒存在，字段按 kind 校验）。 */
-function createOutcomeOf(v: unknown): ProjectCreateOutcome {
-  const rec = expectRecord(v)
-  const project = projectInfoOf(rec['project'])
-  if (rec['kind'] === 'registered') return { kind: 'registered', project }
-  if (rec['kind'] !== 'created') throw badResponse('创建结果缺判别 kind')
-  for (const k of ['importMs', 'filesCopied'] as const) {
-    if (typeof rec[k] !== 'number') throw badResponse(`创建结果缺 ${k}`)
-  }
-  const smokeMs = rec['smokeMs']
-  if (smokeMs !== null && typeof smokeMs !== 'number') throw badResponse('创建结果 smokeMs 形状非法')
-  return {
-    kind: 'created',
-    project,
-    importMs: rec['importMs'] as number,
-    smokeMs: smokeMs as number | null,
-    filesCopied: rec['filesCopied'] as number
   }
 }

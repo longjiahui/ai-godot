@@ -11,7 +11,8 @@ import { reactive, ref, watch } from 'vue'
 import type { ChatEvent } from '../../../shared/ipc'
 import { applyChatEvent, appendUserMessage, createChatProjection } from '@/chat/projection'
 import { buildAuiConfig, createChatRuntime } from '@/chat/runtime'
-import { ShellError, callShell, titleFromText, useProjects } from '@/composables/useProjects'
+import { ShellError, callShell, titleFromText } from '@/lib/shell'
+import { useWorkspace } from '@/composables/useWorkspace'
 
 const state = reactive(createChatProjection())
 const sendError = ref<ShellError | null>(null)
@@ -19,7 +20,7 @@ const sendError = ref<ShellError | null>(null)
 let pendingFirstText: string | null = null
 let pendingFirstThreadId: string | null = null
 
-const { selectedProjectId, selectedSession, runningThreadId, promoteDraft, renameSession } = useProjects()
+const { selectedSession, runningThreadId, promoteDraft, renameSession } = useWorkspace()
 
 /** 当前真实会话 id（draft 无 thread；事件分流锚点）。 */
 function currentThreadId(): string | null {
@@ -74,11 +75,10 @@ const { runtime, sync } = createChatRuntime(state, {
   onNew: async (text) => {
     sendError.value = null
     try {
-      // draft 转正：首条消息落库建 thread（恒项目绑定）→ 占位替换 → 事件流锚点更新
+      // draft 转正：首条消息落库建 thread（恒绑定本窗项目）→ 占位替换 → 事件流锚点更新
       const session = selectedSession.value
       if (session !== null && session.draft) {
-        const projectId = session.projectId
-        const meta = await callShell(window.shell.chatThreadsNew(projectId))
+        const meta = await callShell(window.shell.chatThreadsNew())
         promoteDraft(meta)
         pendingFirstThreadId = meta.id
         pendingFirstText = text

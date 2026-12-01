@@ -1,18 +1,17 @@
 <script setup lang="ts">
 /**
- * 会话侧栏（左列下部，ProjectSelector 之下）：纯会话列表。
+ * 会话侧栏（workspace 左列，纯会话列表）：项目由窗口绑定（无选择器）。
  * header = 「会话 · N」+ 新建（draft 占位，单占位语义）；行 = 运行指示 + 标题 + hover 归档；
- * footer = 主题切换（持久化）。项目相关操作全部在 ProjectSelectDialog。
- * 运行中禁止切换会话（switchBlocked 单源阻断 + 行禁用提示）。
+ * footer = 主题切换（持久化）。运行中禁止切换会话（switchBlocked 单源阻断 + 行禁用提示）。
  */
-import { ref } from 'vue'
 import { Archive, LoaderCircle, MessageSquarePlus, Moon, Sun } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
-import { ShellError, useProjects, useTheme } from '@/composables/useProjects'
+import { useTheme } from '@/composables/useTheme'
+import { ShellError } from '@/lib/shell'
+import { useWorkspace } from '@/composables/useWorkspace'
 
 const {
   sessions,
-  selectedProject,
   selectedSessionId,
   selectSession,
   createDraftSession,
@@ -21,11 +20,10 @@ const {
   switchBlocked,
   loadingSessions,
   lastError
-} = useProjects()
+} = useWorkspace()
 const { isDark, toggleTheme } = useTheme()
 
-async function openNewSession(): Promise<void> {
-  if (selectedProject.value === null) return
+function openNewSession(): void {
   createDraftSession()
 }
 
@@ -52,8 +50,8 @@ async function openArchive(id: string, title: string): Promise<void> {
       <button
         data-testid="session-new"
         class="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-        :disabled="selectedProject === null || switchBlocked"
-        :title="selectedProject === null ? '先选择项目' : switchBlocked ? '会话运行中' : '新建会话'"
+        :disabled="switchBlocked"
+        :title="switchBlocked ? '会话运行中' : '新建会话'"
         @click="openNewSession"
       >
         <MessageSquarePlus class="size-3.5" />
@@ -130,7 +128,6 @@ async function openArchive(id: string, title: string): Promise<void> {
 
     <div v-else class="flex-1 px-3 py-8 text-[11px] leading-relaxed text-muted-foreground">
       <template v-if="loadingSessions">加载中…</template>
-      <template v-else-if="selectedProject === null">在上方选择一个项目。</template>
       <template v-else>暂无会话，点击「新建」开始。</template>
     </div>
 

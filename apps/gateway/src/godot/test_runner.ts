@@ -4,12 +4,11 @@
  * passed==0 视为「无有效测试」，不给假绿）。
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { GatewayConfig } from '../config'
-import { assertProjectDir } from './project'
 import { assertInside } from '../fs/jail'
-import type { ProjectRow } from '../db/repos'
+import type { ActiveProject } from '../runtime'
 import { ErrorCode, GatewayError } from '../errors'
 import { resolveGodotExe, runGodot } from './bin'
 
@@ -24,9 +23,19 @@ export interface TestRunResult {
 
 const SUMMARY_RE = /TESTS:\s*(\d+)\s*passed,\s*(\d+)\s*failed/
 
+/** boot 绑定项目目录校验（project.godot 存在且为目录）。 */
+function assertProjectDir(project: ActiveProject): void {
+  if (!existsSync(path.join(project.path, 'project.godot'))) {
+    throw new GatewayError(ErrorCode.ProjectInvalid, `项目目录缺 project.godot: ${project.path}`)
+  }
+  if (!statSync(project.path).isDirectory()) {
+    throw new GatewayError(ErrorCode.ProjectInvalid, `项目路径不是目录: ${project.path}`)
+  }
+}
+
 export async function runProjectTests(
   cfg: GatewayConfig,
-  project: ProjectRow,
+  project: ActiveProject,
   testScript = 'res://tests/test_runner.gd'
 ): Promise<TestRunResult> {
   assertProjectDir(project)

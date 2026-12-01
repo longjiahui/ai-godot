@@ -1,17 +1,17 @@
 <script setup lang="ts">
 /**
- * 文件管理器（原型，当前未挂载——第三列由 GamePreview 占位；保留待接真实 fs 面）：
- * 左 = 全局选中项目的文件树（mock，切换项目即重建）；右 = 预览 Stage（暂未集成，占位）。
+ * 文件管理器（原型，当前未挂载——第三列由 GamePreview 占位；保留待接真实 fs 面）。
+ * 左 = 项目的文件树（mock，真实实现 = gateway fs 面在路径监禁内读取）；右 = 预览 Stage 占位。
+ * 项目名由宿主传入（workspace 绑定项目；launcher 不挂载本组件）。
  */
 import { computed, ref } from 'vue'
-import { useProjects } from '@/composables/useProjects'
 import { buildMockTree, countFiles } from '@/composables/useFileManager'
 import FileTreeItem from '@/components/file-manager/FileTreeItem.vue'
 import type { FileNode } from '@/composables/useFileManager'
 
-const { selectedProject } = useProjects()
+const props = defineProps<{ projectName?: string }>()
 
-const tree = computed(() => (selectedProject.value ? buildMockTree(selectedProject.value) : []))
+const tree = computed(() => (props.projectName !== undefined && props.projectName !== '' ? buildMockTree({ name: props.projectName }) : []))
 const fileCount = computed(() => countFiles(tree.value))
 
 const selectedFile = ref<FileNode | null>(null)
@@ -23,14 +23,13 @@ function onSelect(node: FileNode): void {
 
 <template>
   <aside class="flex w-[400px] flex-none border-l border-border bg-card/40">
-    <!-- 左：文件树（跟随全局选中项目） -->
+    <!-- 左：文件树 -->
     <div class="flex min-h-0 w-56 flex-none flex-col">
       <div class="p-3 text-[11px] font-medium text-muted-foreground">
-        文件 · {{ selectedProject?.name ?? '—' }} · {{ fileCount }}
+        文件 · {{ projectName ?? '—' }} · {{ fileCount }}
       </div>
       <div
-        v-if="selectedProject"
-        :key="selectedProject.id"
+        v-if="projectName !== undefined && projectName !== ''"
         class="min-h-0 flex-1 overflow-y-auto pb-1"
       >
         <FileTreeItem

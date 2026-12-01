@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { openDb } from '../src/db/client'
-import { beginSession, createProject, getProject, listProjects, queryCalls, recordCall } from '../src/db/repos'
+import { beginSession, queryCalls, recordCall } from '../src/db/repos'
 import { ToolRegistry } from '../src/tools/registry'
 import { z } from 'zod'
 import { ErrorCode, GatewayError } from '../src/errors'
@@ -23,25 +23,14 @@ function freshDb() {
   return openDb(path.join(dir, `t${Math.random().toString(36).slice(2)}.db`))
 }
 
-describe('项目实体 / session / 审计', () => {
-  it('项目 CRUD + 唯一路径', async () => {
+describe('session / 审计', () => {
+  it('session 记账与按项目过滤', async () => {
     const db = freshDb()
-    const p = await createProject(db, { name: 'demo', path: 'C:/prj/demo' })
-    expect(getProject(db, p.id).name).toBe('demo')
-    expect(listProjects(db)).toHaveLength(1)
-    await expect(createProject(db, { name: 'dup', path: 'C:\\prj\\demo' })).rejects.toThrow(GatewayError) // 同路径规范化后唯一
-    db.close()
-  })
-
-  it('审计记账与过滤', async () => {
-    const db = freshDb()
-    const p = await createProject(db, { name: 'demo', path: 'C:/prj/demo2' })
     const s = beginSession(db, 'mcp-stdio', null)
     recordCall(db, { sessionId: s.id, tool: 'test_run', argsJson: '{}', resultJson: '{"ok":1}', ok: true, errorCode: null, errorMessage: null, durationMs: 5 })
     recordCall(db, { sessionId: s.id, tool: 'editor_start', argsJson: '{}', resultJson: null, ok: false, errorCode: 'E_EDITOR_DOWN', errorMessage: 'x', durationMs: 7 })
     const rows = queryCalls(db, { sessionId: s.id, limit: 10 })
     expect(rows).toHaveLength(2)
-    expect(queryCalls(db, { projectId: p.id, limit: 10 })).toHaveLength(0) // session 未绑定项目
     db.close()
   })
 })
@@ -64,7 +53,13 @@ describe('ToolRegistry 审计与错误归一', () => {
         throw new GatewayError(ErrorCode.EditorDown, '模拟失联')
       }
     })
-    const ctx = { cfg: {} as GatewayConfig, db, sessionId: null, source: 'http' as const, selectedProjectId: null }
+    const ctx = {
+      cfg: {} as GatewayConfig,
+      db,
+      sessionId: null,
+      source: 'http' as const,
+      activeProject: { id: 'p1', path: 'C:/prj/p1' }
+    }
 
     const okRec = await reg.execute(ctx, 'echo', { v: 'hi' })
     expect(okRec.ok).toBe(true)

@@ -3,9 +3,9 @@
  *
  * - agent 模式：Cline SDK 轻量 Agent（providerId=openai-compatible + MiniMax CN 端点与模型写死），
  *   工具面 = gateway 聚合工具（经 GatewayClient HTTP 出站，结构化错误回传模型）；
- *   editor_start/test_run 的 projectId 由 executor 按当前会话绑定项目注入（模型无需感知项目 id）。
+ *   gateway 是项目配套（boot 绑定本窗项目），工具面无 projectId 入参、作用域由 gateway 承担。
  *   配置惰性构造（首次 send 时），缺 ANFOGAME_CHAT_API_KEY 抛 E_CHAT_NOT_CONFIGURED（fail-fast，不阻塞壳其余功能）。
- *   gateway sidecar 同样惰性 ensure（复用已有实例或 spawn，见 gateway/manager.ts）。
+ *   gateway sidecar 同样惰性 ensure（每 workspace 实例独立 spawn，端口由壳分配）。
  * - mock 模式：显式 ANFOGAME_CHAT_MODE=mock 进入（P0 冒烟专用，合成 ChatEvent 流验证 IPC 全链），
  *   绝不作为配置缺失时的静默兜底；thread API 走内存假会话（不触碰 gateway）。
  * - run 单飞：running 时 send 与 thread 写操作拒绝 E_CHAT_RUNNING；一切 run 有终态。
@@ -20,7 +20,7 @@ import { ServiceError } from '../errors'
 import { logger } from '../logger'
 import type { ChatEvent, ChatRunStatus, ChatThreadMeta, ChatThreadPayload, ProjectedChatEvent } from '../../shared/ipc'
 import { projectAgentEvent, mapRunStatus } from './events'
-import { buildGatewayTools, withProjectScope } from './gateway-tools'
+import { buildGatewayTools } from './gateway-tools'
 import { extractSnapshotMessages, projectSnapshotMessages } from './snapshot'
 import type { GatewayClient } from '../gateway/client'
 import type { GatewayManager } from '../gateway/manager'
@@ -150,24 +150,24 @@ export class ChatService {
     if (this.running) throw new ServiceError('E_CHAT_RUNNING', `run 进行中，禁止 ${op}（先中止或等待完成）`)
   }
 
-  async listThreads(opts?: { projectId?: string }): Promise<ChatThreadMeta[]> {
+  async listThreads(): Promise<ChatThreadMeta[]> {
     if (this.mode === 'mock') return [this.mockThread]
     const client = await this.gateway.ensure()
-    return (await client.listThreads(opts)).map(metaOf)
+    return (await client.listThreads()).map(metaOf)
   }
 
-  /** 新建会话（恒项目绑定）：agent 模式经 gateway 落库并设为当前会话。 */
-  async newThread(projectId: string, title?: string): Promise<ChatThreadMeta> {
+  /** 新建会话（恒绑定本窗项目，gateway stamp）：agent 模式经 gateway 落库并设为当前会话。 */
+  async newThread(title?: string): Promise<ChatThreadMeta> {
     this.assertNotRunning('新建会话')
     if (this.mode === 'mock') {
       this.mockThread = { ...this.mockThread, title: title ?? '新会话', updatedAt: new Date().toISOString() }
       return this.mockThread
     }
     const client = await this.gateway.ensure()
-    const dto = await client.createThread(projectId, title)
+    const dto = await client.createThread(title)
     const meta = metaOf(dto)
     this.thread = { meta, sessionId: dto.sessionId, history: [] }
-    logger.info('chat thread created', { via: 'ipc-new', threadId: meta.id, projectId, sessionId: dto.sessionId })
+    logger.info('chat thread created', { via: 'ipc-new', threadId: meta.id, projectId: meta.projectId, sessionId: dto.sessionId })
     return meta
   }
 
@@ -304,13 +304,9 @@ export class ChatService {
       modelId: MINIMAX_MODEL,
       apiKey,
       baseUrl: MINIMAX_BASE_URL,
-      tools: buildGatewayTools(async (name, args) => {
-        // projectId 注入单点：会话绑定项目回填 editor_start/test_run（agent 面已剥掉该入参）
-        const scoped = withProjectScope(name, args, this.thread?.meta.projectId ?? null)
-        return client.callTool(name, scoped, this.thread?.sessionId ?? null)
-      }),
+      tools: buildGatewayTools((name, args) => client.callTool(name, args, this.thread?.sessionId ?? null)),
       systemPrompt: [
-        '你是 anfogame 壳内的游戏生成 agent，在「当前会话绑定的项目」上工作（工具调用已自动指向该项目，无需提供项目 id）。',
+        '你是 anfogame 壳内的游戏生成 agent，在「当前会话绑定的项目」上工作（gateway 配套已绑定该项目，无需提供项目 id）。',
         '工具面：',
         '- editor_start 启动该项目 headless 编辑器（godot-ai ops 后端）；editor_call 发插件命令（snake_case，契约见上游 docs/TOOLS.md：create_script/patch_script/write_file/create_scene/save_scene/ensure_action/bind_event/set_project_setting/run_project/stop_project/run_tests 等）；editor_status 查看护态；editor_stop 停止。',
         '- test_run 在该项目上自证测试通过（passed>0 且 failed=0；判定含退出码与 TESTS 摘要行）。',

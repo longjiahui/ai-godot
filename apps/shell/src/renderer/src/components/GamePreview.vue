@@ -10,12 +10,13 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { Play, Square, TriangleAlert } from 'lucide-vue-next'
 import { useStageFollow } from '@/stage/useStageFollow'
-import { ShellError, useProjects } from '@/composables/useProjects'
+import { ShellError } from '@/lib/shell'
+import { useWorkspace } from '@/composables/useWorkspace'
 import type { ShellEvent } from '../../../shared/ipc'
 
 type Phase = 'idle' | 'launching' | 'embedded' | 'floating' | 'error'
 
-const { selectedProject, runningThreadId, switchBlocked } = useProjects()
+const { switchBlocked } = useWorkspace()
 
 const phase = ref<Phase>('idle')
 const floatingReason = ref<string | null>(null)
@@ -24,7 +25,7 @@ const errorMsg = ref<string | null>(null)
 const el = ref<Element | null>(null)
 useStageFollow(el, (report) => window.shell.setStageRect(report))
 
-const canPlay = computed(() => selectedProject.value !== null && phase.value === 'idle' && !switchBlocked.value)
+const canPlay = computed(() => phase.value === 'idle' && !switchBlocked.value)
 const showStage = computed(() => phase.value === 'launching' || phase.value === 'embedded' || phase.value === 'floating')
 
 let unsubscribe: (() => void) | null = null
@@ -32,18 +33,16 @@ unsubscribe = window.shell.onShellEvent((ev: ShellEvent) => {
   if (ev.type === 'godot-exit') {
     phase.value = 'idle'
     floatingReason.value = null
-    if (runningThreadId.value === null) return
   }
 })
 
 async function play(): Promise<void> {
-  const project = selectedProject.value
-  if (project === null || phase.value !== 'idle') return
+  if (phase.value !== 'idle') return
   errorMsg.value = null
   floatingReason.value = null
   phase.value = 'launching'
   try {
-    const res = await window.shell.embed({ projectId: project.id })
+    const res = await window.shell.embed()
     if (res.c !== 0) throw new ShellError(res.c, res.message)
     if (res.data.mode === 'embedded') {
       phase.value = 'embedded'
@@ -94,7 +93,7 @@ onBeforeUnmount(() => {
         data-testid="preview-play"
         class="inline-flex size-7 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
         :disabled="!canPlay"
-        :title="selectedProject === null ? '先选择项目' : switchBlocked ? '会话运行中' : '开始运行'"
+        :title="switchBlocked ? '会话运行中' : '开始运行'"
         @click="play"
       >
         <Play class="size-3.5" />
@@ -118,10 +117,9 @@ onBeforeUnmount(() => {
             <TriangleAlert class="mr-1 inline size-3 align-[-2px] text-destructive" />
             {{ errorMsg }}
           </template>
-          <template v-else-if="selectedProject === null">选择项目后 Play 开始实机运行</template>
           <template v-else>
             <Play class="mr-1 inline size-3 align-[-2px]" />
-            Play 开始「{{ selectedProject.name }}」实机运行
+            Play 开始本窗项目实机运行
           </template>
         </p>
       </div>
