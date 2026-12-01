@@ -1,6 +1,11 @@
 /**
  * Win32 窗口收编相关常量与纯函数。
  * 不依赖 electron / koffi，全部可单测。
+ *
+ * 注意：DIP→物理像素换算不在此实现——单点走 Electron `screen.dipToScreenRect(win, rect)`
+ * （Win32 逐显示器 DPI 的权威语义，见 embed.applyStageRect）。手工 dip×factor 在多显示器
+ * 虚拟桌面 DIP 坐标系下会双计副屏物理原点（DIP 坐标以主显示器为锚），跨屏拖动后游戏
+ * 窗口系统性偏移——1080p→4K 实测确认后移除，勿再手工换算。
  */
 
 import type { StageRect } from '../../shared/ipc'
@@ -11,34 +16,6 @@ export const GW_OWNER = 4
 // ---- SetWindowPos 标志 ----
 export const SWP_NOZORDER = 0x0004
 export const SWP_NOACTIVATE = 0x0010
-
-export interface PhysicalRect {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-export interface DipPoint {
-  x: number
-  y: number
-}
-
-/**
- * 占位 div 的 DIP 矩形 → 屏幕物理像素矩形。
- *
- * 官方 --wid 收编的窗口是 owned 顶层窗口（非 WS_CHILD），SetWindowPos 的 x/y
- * 是屏幕物理坐标，因此要加上窗口内容区在屏幕上的 DIP 原点再乘 DPI 缩放。
- */
-export function stageToPhysical(rect: StageRect, contentOrigin: DipPoint, scaleFactor: number): PhysicalRect {
-  const s = scaleFactor > 0 && Number.isFinite(scaleFactor) ? scaleFactor : 1
-  return {
-    x: Math.round((contentOrigin.x + rect.x) * s),
-    y: Math.round((contentOrigin.y + rect.y) * s),
-    width: Math.max(1, Math.round(rect.width * s)),
-    height: Math.max(1, Math.round(rect.height * s))
-  }
-}
 
 /** 占位矩形是否达到可收编的最小尺寸（避免把游戏窗口压成 0×0）。 */
 export function isStageRectUsable(rect: StageRect): boolean {

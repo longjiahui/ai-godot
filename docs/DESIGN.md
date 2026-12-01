@@ -42,7 +42,7 @@ docs/               本文档与领域文档（clineSDK.md / assistant-ui/vue.md
 |---|---|---|
 | `shell:embed` | renderer → main (invoke) | 启动 Godot demo 并收编窗口，返回 `EmbedResult` |
 | `shell:release` | renderer → main (invoke) | 解除收编并按 PID 终止 Godot |
-| `shell:stage-rect` | renderer → main (send) | 占位 div 矩形（DIP，相对内容区），ResizeObserver 驱动 |
+| `shell:stage-rect` | renderer → main (send) | 跟随 div 的矩形上报流（`{streamId, seq, rect}`，DIP 相对内容区；seq 流内单调，latest-wins） |
 | `shell:events` | main → renderer (send) | `embedded` / `floating` / `godot-exit` 生命周期事件 |
 
 错误码：`E_GODOT_SPAWN_FAILED` / `E_GODOT_WINDOW_TIMEOUT` / `E_EMBED_FAILED`（收编失败兜底归类）/ `E_NOT_EMBEDDED`。（`E_WIN32_FAILED` 随 SetParent 样式手术方案一并移除——壳侧已不做任何外部样式手术。）
@@ -61,10 +61,10 @@ spawn 时传入 Electron 主窗口 HWND（十进制），**游戏进程知情配
 壳侧职责收缩为三件事，不做任何外部样式手术与 SetParent：
 
 1. **等待**：EnumWindows 轮询（150ms 间隔，15s 上限）pid 匹配 + 可见 + `GW_OWNER == 壳 HWND` 的窗口（谓词 `isTargetWindow` 纯函数单测锁定）；超时抛 `E_GODOT_WINDOW_TIMEOUT`；
-2. **放置**：owned 窗口的 `SetWindowPos` 用**屏幕物理坐标** =（壳内容区屏幕 DIP 原点 + 占位 div DIP 矩形）× 显示器 scaleFactor；壳 `resize`/`move` 时重放（跨显示器 DPI 变化在此收敛）；
+2. **放置**：owned 窗口的 `SetWindowPos` 用**屏幕物理坐标**，DIP→物理换算单点走 Electron `screen.dipToScreenRect(win, rect)`（把「壳内容区屏幕 DIP 原点 + 占位 div DIP 矩形」整体换算）；壳 `resize`/`move` 时重放（跨显示器 DPI 变化在此收敛）。**教训（1080p→4K 跨屏实测）**：手工 `dip × scaleFactor` 在 Windows 多显示器虚拟桌面 DIP 坐标系（以主显示器为锚、副屏 DIP 原点数值上等于其物理原点偏移）下会把副屏物理原点**乘两次**，游戏窗口系统性偏移约一个副屏原点距离——已移除全部手工乘法，勿再引入。
 3. **复位**：Godot 进程任何原因退出（游戏内退出/崩溃）→ `exit` 事件 → 状态复位 + 事件通知 renderer。
 
-renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoundingClientRect()`（CSS px == DIP）；壳与 renderer 双侧都有 16px 最小尺寸下限，防止把游戏窗口压成 0×0。
+renderer 侧跟随接口单点在 `stage/useStageFollow`（Vue 包装）→ `stage/stage-follow.ts`（框架无关采样器）：对目标 div 每动画帧采样 `getBoundingClientRect()`（CSS px == DIP），仅矩形变化（亚像素阈值合并）时上报——尺寸、位置、祖先布局、滚动、transform 动画一律被覆盖（不枚举变化源，ResizeObserver/scroll 事件方案有漏报面，弃用）。最小尺寸下限单点在主进程（`geometry.isStageRectUsable`），renderer 只如实上报。
 
 ### 4.2 为什么必须用官方机制（教训，继承自 M0 实测）
 
@@ -80,7 +80,19 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 - **FFI 出口**：koffi 是唯一 Win32 FFI 出口（`src/main/win32/user32.ts`），业务代码不接触原生签名。koffi `register(fn, koffi.pointer(proto))` 注册 EnumWindows 回调（type 参数必须是回调指针类型）。
 - **路径解析**：dev 下 `app.getAppPath()` = `apps/shell`，仓库根 = `../..`；`ANFOGAME_GODOT_EXE` / `ANFOGAME_DEMO_DIR` / `ANFOGAME_GODOT_ARGS` 可覆盖（`env || default`，空串视为未设置）。打包形态（asar）不支持，M0 明确 dev-only。
 - **平台**：Win32 only（koffi 加载 user32 在模块加载期即 fail-fast）；窗口模型与 provider 均留抽象层。
-- **已知观察**：`IsHungAppWindow` 对正常运行的 --wid Godot 窗口可能恒报 true（Godot 失焦时的消息等待模式所致），不作为健康判据；健康以「进程存活 + CPU 活跃 + 用户可见画面」为准。
+- **已知观察（并已据此修正）**：`IsHungAppWindow` 对正常运行的 --wid Godot 窗口可能**恒报 true**（Godot 失焦时的消息等待模式所致），不作为健康判据；健康以「进程存活 + CPU 活跃 + 用户可见画面」为准。该判定曾作为窗口手术前置守卫（主线程 `applyRect` 快路径 + worker 跳过），实测导致「拖动壳窗口时游戏窗口跟随片刻后**永久停止**」（失焦即恒真、守卫全短路）——已从手术路径整体移除：主进程只查 `IsWindow`（`isAliveWindow`），worker 只查 `IsWindow`（句柄失效跳过），真挂起窗口由调度器超时重建兜底（§8.4）。
+
+### 4.5 跟随链路与时序保证（单一接口）
+
+跟随 = 「renderer 某 div ↔ 被收编窗口矩形」的全链单一接口，五段串联、每段单点：
+
+1. **采样**（`renderer/src/stage/stage-follow.ts`）：帧对齐 **trailing 节流**——每 rAF 采样一次、变化才上报、同帧多次布局变化合并为当帧最新值、末值必达；静止零 IPC。**不用防抖**：连续拖动/布局动画期间防抖持续推迟上报直到静止，跟随断档。节流取舍的原因在此记录，不重复实现第二遍。
+2. **传输**（`shell:stage-rect`）：`{streamId, seq, rect}`；`streamId` 为渲染进程页面生命周期常量（模块级），`seq` 全进程单调递增（模块级计数），emit → `ipcRenderer.send` 同步 FIFO。
+3. **时序门**（`main/win32/stage-gate.ts`）：同一 streamId 只接受 seq 严格更大的消息，乱序/重放丢弃；流表有界（超限驱逐 seq 最小的旧流）。
+4. **状态**（`EmbedController`）：持最近一次矩形；壳 `resize`/`move` 时按当前内容区原点重放（跨显示器 DPI 在此收敛），无渲染端参与。
+5. **手术**（`RectScheduler` 单飞 mailbox → `rect-worker` FIFO）：见 §8.4。
+
+时序保证的合同：**主端最终生效矩形 = 全局最新一次上报；中间态可被合并跳过（设计使然），永不回退（旧值不可能覆盖新值）**。各段单点：seq（源头单调）→ stage-gate（传输丢乱序）→ 单飞 mailbox（latest-wins 合并）→ 单 worker FIFO（执行序 = 派发序）。已知边界：worker 卡死重建时，孤儿线程中已进入内核的那一次旧手术无法撤回——首次成功 ack 后 `onRecovered` 重放当前矩形收敛（一次性、自愈）。
 
 ## 5. 验证
 
@@ -217,5 +229,6 @@ renderer：自有 reactive store（ChatProjection）
 ### 8.4 主进程挂死根治（M3 排查定案）
 
 - **根因**：`SetWindowPos` 对被收编窗口发同步跨进程消息（`WM_WINDOWPOSCHANGING`），**无超时语义**——Godot 渲染实例主线程恰在 GPU 初始化/场景加载卡顿时，Electron 主进程消息泵被内核级无限期阻塞。症状全家桶：窗口 Responding=False、**CDP 服务同在主进程一起死**（冒烟脚本 evaluate 永挂）、IPC 全停、事件流冻结。间歇性 = 取决于 Godot 启动时序（挂死猎手修复前 3/3 在 2-7s 内复现）。`SendMessage` 族无超时是 Win32 语义，IsHungAppWindow 前置守卫只挡「已挂起」窗口，挡不住「检查时健康、调用窗口期卡死」的竞态。
-- **根治**：窗口手术整体挪出主线程——`win32/rect-worker.ts`（koffi FFI worker，electron-vite main 第二入口产物 out/main/rect-worker.js）+ `win32/rect-scheduler.ts`（调度器：fire-and-forget latest-wins、超时重建被阻塞的 worker、挂起窗口跳过手术）。主进程的 user32.ts 仅保留只读查询（IsWindow/IsHungAppWindow/EnumWindows——不发跨进程消息，安全），SetWindowPos 声明与调用只存在于 worker。
+- **根治**：窗口手术整体挪出主线程——`win32/rect-worker.ts`（koffi FFI worker，electron-vite main 第二入口产物 out/main/rect-worker.js）+ `win32/rect-scheduler.ts`。主进程 user32.ts 仅保留只读查询（IsWindow/IsWindowVisible/EnumWindows——不发跨进程消息，安全），SetWindowPos 声明与调用只存在于 worker。
+- **调度器语义（单飞 mailbox，latest-wins）**：同一时刻至多一个手术在 worker 执行、至多一个最新任务在 inbox；in-flight 未归期间新 place 只覆盖 inbox（绝不排队堆积，背压天然收敛），ack 后派发 inbox 最新。**超时重建**：place 入口无条件卡死探测（in-flight 超 5s → 终止 worker 重建并派发 inbox；探测不能藏在 flush 成功路径内——in-flight 卡住时 flush 被单飞门拦下，探测会永不执行）；孤儿线程的迟到 ack 按任务 id 丢弃；重建后首次成功 ack 触发 `onRecovered` → `EmbedController.reapplyRect()` 重放当前矩形（抹平孤儿残留旧手术的一次性回归）。worker 只做 `IsWindow` 失效跳过，**不做挂起跳过**（§4.4 已知观察：对健康 --wid 窗口恒真，曾致跟随永久停止）。
 - **验收证据**：挂死猎手（scripts/hang-hunter.mjs，零 LLM）2×300s 心跳全绿（修复前 2-7s 即挂）；真实全链验收一次通过（含 demo 收编 + 项目试玩两次窗口手术）。

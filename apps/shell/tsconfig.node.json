@@ -23,6 +23,7 @@
     "src/preload/**/*",
     "src/shared/**/*",
     "src/renderer/src/chat/projection.ts",
+    "src/renderer/src/stage/stage-follow.ts",
     "tests/**/*"
   ]
 }

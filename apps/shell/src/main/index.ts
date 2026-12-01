@@ -3,6 +3,7 @@ import path from 'node:path'
 import { createMainWindow } from './window'
 import { EmbedController, type PlayTarget } from './win32/embed'
 import { RectScheduler } from './win32/rect-scheduler'
+import { createStageRectGate } from './win32/stage-gate'
 import { launchGodotDemo, launchGodotProject, resolveGodotPaths } from './godot/launcher'
 import { logger } from './logger'
 import { ServiceError } from './errors'
@@ -19,9 +20,7 @@ import {
   isProjectRefPayload,
   isThreadCreatePayload,
   isThreadRefPayload,
-  isThreadRenamePayload,
-  type Envelope,
-  type StageRect
+  isThreadRenamePayload
 } from '../shared/ipc'
 
 let embedder: EmbedController | null = null
@@ -50,17 +49,7 @@ function handle<R>(channel: string, fn: (payload: unknown) => R | Promise<R>): v
   })
 }
 
-/** 轻量结构守卫：IPC send 载荷不可信，非法形状直接丢弃并告警。 */
-function isStageRect(v: unknown): v is StageRect {
-  if (typeof v !== 'object' || v === null) return false
-  const r = v as Record<string, unknown>
-  return (
-    typeof r['x'] === 'number' &&
-    typeof r['y'] === 'number' &&
-    typeof r['width'] === 'number' &&
-    typeof r['height'] === 'number'
-  )
-}
+/** 轻量结构守卫已上移：stage-rect 载荷校验在 shared/ipc.ts（isStageRectReport）+ stage-gate（时序）。 */
 
 app.whenReady().then(() => {
   const win = createMainWindow()
@@ -70,8 +59,9 @@ app.whenReady().then(() => {
   gateway = new GatewayManager(appRoot)
 
   // 窗口手术调度器：FFI 在 worker 线程执行（SetWindowPos 同步跨进程消息会阻塞主泵——挂死根治）；
-  // 产物 out/main/rect-worker.js 与本文件同目录（electron-vite 第二入口）
-  rects = new RectScheduler(__dirname)
+  // 产物 out/main/rect-worker.js 与本文件同目录（electron-vite 第二入口）。
+  // worker 重建恢复后重放当前矩形（embedder 可能在其后才创建，用闭包延迟取用）
+  rects = new RectScheduler(__dirname, { onRecovered: () => embedder?.reapplyRect() })
 
   embedder = new EmbedController({
     win,
@@ -142,12 +132,15 @@ app.whenReady().then(() => {
     return projects!.testRun(payload.projectId)
   })
 
+  // 跟随矩形上报流：传输端时序门（streamId+seq 单调，乱序/重放丢弃）
+  const stageGate = createStageRectGate()
   ipcMain.on(IPC.stageRect, (_ev, payload: unknown) => {
-    if (!isStageRect(payload)) {
-      logger.warn('stageRect payload rejected', JSON.stringify(payload))
+    const rect = stageGate.accept(payload)
+    if (rect === null) {
+      logger.warn('stageRect payload rejected（形状非法或时序过期）')
       return
     }
-    embedder?.setStageRect(payload)
+    embedder?.setStageRect(rect)
   })
 
   win.on('resize', () => embedder?.reapplyRect())

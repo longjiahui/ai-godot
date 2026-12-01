@@ -15,7 +15,7 @@ import {
   type ProjectCreateResult,
   type ProjectInfo,
   type ShellEvent,
-  type StageRect,
+  type StageRectReport,
   type TestRunResult
 } from '../shared/ipc'
 
@@ -24,9 +24,9 @@ const api = {
   embed: (payload?: EmbedPayload): Promise<Envelope<EmbedResult>> => ipcRenderer.invoke(IPC.embed, payload ?? {}),
   /** 解除收编并停止 Godot 进程 */
   release: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.release),
-  /** 推送占位 div 矩形（DIP，相对内容区） */
-  setStageRect: (rect: StageRect): void => {
-    ipcRenderer.send(IPC.stageRect, rect)
+  /** 推送跟随 div 的矩形上报流（streamId+seq 单调，DIP，相对内容区） */
+  setStageRect: (report: StageRectReport): void => {
+    ipcRenderer.send(IPC.stageRect, report)
   },
   /** 订阅主进程生命周期事件；返回取消订阅函数 */
   onShellEvent: (cb: (ev: ShellEvent) => void): (() => void) => {

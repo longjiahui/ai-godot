@@ -8,7 +8,7 @@ export const IPC = {
   embed: 'shell:embed',
   /** invoke：解除收编并停止 Godot 进程 */
   release: 'shell:release',
-  /** send：renderer → main，占位 div 在内容区内的 DIP 矩形 */
+  /** send：renderer → main，跟随 div 的矩形上报流（streamId+seq 单调，latest-wins，见 StageRectReport） */
   stageRect: 'shell:stage-rect',
   /** send：main → renderer，生命周期事件流 */
   events: 'shell:events',
@@ -42,6 +42,37 @@ export interface StageRect {
   y: number
   width: number
   height: number
+}
+
+/**
+ * 矩形上报流消息（renderer → main）。
+ * - streamId：一次渲染进程生命周期内恒定（模块级生成）；进程重载换新 id，主进程按流独立记忆游标；
+ * - seq：流内全进程单调递增（模块级计数）。main 只接受「该流 seq 严格更大」的消息——
+ *   这是跟随链路时序保证的传输端锚点：乱序/重放一律丢弃，永不回退。
+ */
+export interface StageRectReport {
+  streamId: string
+  seq: number
+  rect: StageRect
+}
+
+/** 载荷守卫：{streamId, seq, rect}。 */
+export function isStageRectReport(v: unknown): v is StageRectReport {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  const rect = r['rect']
+  return (
+    typeof r['streamId'] === 'string' &&
+    r['streamId'] !== '' &&
+    typeof r['seq'] === 'number' &&
+    Number.isInteger(r['seq']) &&
+    typeof rect === 'object' &&
+    rect !== null &&
+    typeof (rect as Record<string, unknown>)['x'] === 'number' &&
+    typeof (rect as Record<string, unknown>)['y'] === 'number' &&
+    typeof (rect as Record<string, unknown>)['width'] === 'number' &&
+    typeof (rect as Record<string, unknown>)['height'] === 'number'
+  )
 }
 
 /** 收编形态：embedded = 经官方 --wid 收编进壳（owned 顶层窗口）；floating = 收编失败，浮动窗口降级（Godot 继续运行）。 */

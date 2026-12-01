@@ -16,7 +16,7 @@ import { ServiceError } from '../errors'
 import { logger } from '../logger'
 import type { GodotLaunch } from '../godot/launcher'
 import * as user32 from './user32'
-import { SWP_NOACTIVATE, SWP_NOZORDER, isStageRectUsable, stageToPhysical } from './geometry'
+import { SWP_NOACTIVATE, SWP_NOZORDER, isStageRectUsable } from './geometry'
 import type { RectScheduler } from './rect-scheduler'
 
 const WINDOW_TIMEOUT_MS = 15_000
@@ -50,11 +50,14 @@ export async function waitForWindow(
 }
 
 /** 把被收编窗口放置到占位 div 当前对应的屏幕物理矩形（--wid 窗口是 owned 顶层窗口）。
- * 实际手术经 RectScheduler 在 worker 线程执行（SetWindowPos 同步跨进程消息永不阻塞主泵）。 */
+ * 实际手术经 RectScheduler 在 worker 线程执行（SetWindowPos 同步跨进程消息永不阻塞主泵）。
+ * DIP→物理换算单点走 `screen.dipToScreenRect`（逐显示器 DPI 的权威语义）：手工
+ * dip×factor 在多显示器虚拟桌面 DIP 坐标系下会双计副屏物理原点——跨屏拖动后游戏
+ * 窗口系统性偏移的根因（1080p→4K 实测移除）。 */
 function applyStageRect(hwnd: number, win: BrowserWindow, rect: StageRect, rects: RectScheduler): void {
   const bounds = win.getContentBounds()
-  const display = screen.getDisplayMatching(bounds)
-  const phys = stageToPhysical(rect, { x: bounds.x, y: bounds.y }, display.scaleFactor)
+  const dipRect = { x: bounds.x + rect.x, y: bounds.y + rect.y, width: rect.width, height: rect.height }
+  const phys = screen.dipToScreenRect(win, dipRect)
   rects.place(hwnd, phys.x, phys.y, phys.width, phys.height, SWP_NOZORDER | SWP_NOACTIVATE)
 }
 
@@ -102,10 +105,11 @@ export class EmbedController {
     try {
       // 官方 --wid 机制：游戏进程自己 parent 到 Electron 窗口，壳侧只等待与同步矩形
       const hwnd = await waitForWindow(launched.pid, electronHwnd)
-      if (!user32.isLiveWindow(hwnd)) {
-        // 窗口出现即失效/挂起：绝不做窗口手术（挂起窗口的 SetWindowPos 同步跨进程
-        // 发消息会阻塞主进程消息泵——M2/M3 挂死根因），按官方同款降级浮动
-        throw new ServiceError(ErrorCode.EmbedFailed, `窗口出现但不可手术（失效或挂起）: hwnd=${String(hwnd)}`)
+      if (!user32.isAliveWindow(hwnd)) {
+        // 窗口出现即失效（句柄已销毁）：不做任何窗口手术，按官方同款降级浮动。
+        // 不掺 IsHungAppWindow：对健康 --wid 窗口可能恒真（DESIGN §4），曾致启动误降级；
+        // 真挂起窗口的手术由 rect-worker + 调度器超时重建兜底，主进程不受阻塞。
+        throw new ServiceError(ErrorCode.EmbedFailed, `窗口出现即失效（句柄已销毁）: hwnd=${String(hwnd)}`)
       }
       if (this.lastRect && isStageRectUsable(this.lastRect)) {
         applyStageRect(hwnd, this.deps.win, this.lastRect, this.deps.rects)
@@ -155,7 +159,8 @@ export class EmbedController {
     const hwnd = this.hwnd
     if (this.mode !== 'embedded' || hwnd === null || !this.lastRect) return
     if (!isStageRectUsable(this.lastRect)) return
-    if (!user32.isLiveWindow(hwnd)) return // 窗口已死或挂起（挂起窗口手术会同步跨进程阻塞主泵——已挪 worker，主线程守卫保留为快路径）；交给 handleExit 复位
+    // 无主线程健康守卫：IsHungAppWindow 对健康 --wid 窗口可能恒真（曾致跟随永久停止），
+    // 句柄失效检查单点在 rect-worker（IsWindow）；真挂起窗口由调度器超时重建兜底。
     applyStageRect(hwnd, this.deps.win, this.lastRect, this.deps.rects)
   }
 

@@ -1,33 +1,15 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { ref } from 'vue'
+import { useStageFollow } from '../stage/useStageFollow'
 
 /**
  * 收编占位舞台：Godot 子窗口的宿主矩形。
- * ResizeObserver 持续把本元素矩形（DIP）上报主进程，由其 SetWindowPos 同步被收编窗口。
+ * 跟随接口（唯一入口）：useStageFollow 对本元素做帧对齐采样，矩形变化即上报主进程
+ * （streamId+seq 单调，latest-wins；尺寸/位置/滚动/动画一律被覆盖）。
+ * 最小尺寸规则单点在主进程（geometry.isStageRectUsable），renderer 只如实上报。
  */
-const el = ref<HTMLDivElement | null>(null)
-let observer: ResizeObserver | null = null
-
-function report(): void {
-  const node = el.value
-  if (!node || !node.isConnected) return
-  const r = node.getBoundingClientRect()
-  // 折叠态不上报，避免把游戏窗口压成 0×0（主进程同样有 16px 下限兜底）
-  if (r.width < 16 || r.height < 16) return
-  window.shell.setStageRect({ x: r.x, y: r.y, width: r.width, height: r.height })
-}
-
-onMounted(() => {
-  observer = new ResizeObserver(report)
-  if (el.value) observer.observe(el.value)
-  window.addEventListener('resize', report)
-  report()
-})
-
-onBeforeUnmount(() => {
-  observer?.disconnect()
-  window.removeEventListener('resize', report)
-})
+const el = ref<Element | null>(null)
+useStageFollow(el, (report) => window.shell.setStageRect(report))
 </script>
 
 <template>

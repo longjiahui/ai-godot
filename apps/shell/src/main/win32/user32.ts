@@ -20,15 +20,19 @@ const user32 = koffi.load('user32.dll')
 // win32/rect-worker.ts（FFI worker 线程，主进程消息泵永不阻塞，M2/M3 挂死根治）。
 const IsWindow = user32.func('bool IsWindow(intptr hwnd)')
 const IsWindowVisible = user32.func('bool IsWindowVisible(intptr hwnd)')
-// 挂起检测（任务管理器「未响应」同款判定）：挂起窗口拒绝手术，调用方跳过等 exit 收敛。
-const IsHungAppWindow = user32.func('bool IsHungAppWindow(intptr hwnd)')
 const GetWindowThreadProcessId = user32.func('uint32 GetWindowThreadProcessId(intptr hwnd, void *pidOut)')
 const GetParent = user32.func('intptr GetParent(intptr hwnd)')
 const GetWindow = user32.func('intptr GetWindow(intptr hwnd, uint32 cmd)')
 
-export function isLiveWindow(hwnd: number): boolean {
-  if (!IsWindow(hwnd)) return false
-  return !IsHungAppWindow(hwnd)
+/**
+ * 窗口句柄仍然有效（IsWindow）。
+ * 注意：不掺 IsHungAppWindow——DESIGN §4 已知观察：该判定对正常运行的 --wid Godot
+ * 窗口可能恒为 true（失焦消息等待模式所致），曾作为手术守卫导致「跟随拖动片刻后
+ * 永久停止」。真挂起窗口由 rect-scheduler 的超时重建兜底，主进程只做句柄存活检查。
+ */
+export function isAliveWindow(hwnd: number): boolean {
+  const live: unknown = IsWindow(hwnd)
+  return live === true || live === 1 // koffi bool 在不同签名下可能回传布尔或 0/1
 }
 
 // ---- EnumWindows + 注册回调 ----
