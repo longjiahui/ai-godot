@@ -34,7 +34,11 @@ function extractToolOutput(message: AgentMessage, toolCallId: string): { output:
   return null
 }
 
-/** 单个 SDK 事件 → 0..1 个 ChatEvent；null = 无需发送。 */
+/**
+ * 单个 SDK 事件 → 0..1 个 ChatEvent；null = 无需发送。
+ * run 终态（run-finished / run-failed）不投影：终态唯一来源是 ChatService 中 agent.run()
+ * 的返回值与异常路径（单源，杜绝双发——0.2.2 实测 SDK 在 run 结束时既发事件又 resolve promise）。
+ */
 export function projectAgentEvent(ev: AgentRuntimeEvent): ChatEvent | null {
   switch (ev.type) {
     case 'run-started':
@@ -54,23 +58,9 @@ export function projectAgentEvent(ev: AgentRuntimeEvent): ChatEvent | null {
       if (found === null) throw new Error(`tool-finished 缺少 tool-result part: ${ev.toolCall.toolCallId}`)
       return { type: 'tool-result', toolCallId: ev.toolCall.toolCallId, output: found.output, isError: found.isError }
     }
-    case 'run-finished':
-      return {
-        type: 'run-finished',
-        status: mapRunStatus(ev.result.status),
-        outputText: ev.result.outputText,
-        errorMessage: ev.result.error?.message ?? null
-      }
-    case 'run-failed':
-      return {
-        type: 'run-finished',
-        status: 'error',
-        outputText: '',
-        errorMessage: ev.error.message
-      }
     default:
       // message-added / turn-started / turn-finished / assistant-reasoning-delta /
-      // tool-updated / usage-updated：v1 不消费。
+      // tool-updated / usage-updated / run-finished / run-failed：v1 不消费（终态单源见函数头注释）。
       return null
   }
 }

@@ -183,11 +183,14 @@ export class ChatService {
       tools: [buildEchoTool()]
     })
     created.subscribe((ev) => {
+      // SDK abort() 在其 abortController 创建前是静默 no-op（0.2.2 实测：execute 异步初始化窗口）。
+      // run-started 等事件必在 controller 创建后发出——此处补刀保证 send 早期的 abort 落地（幂等）。
+      if (this.abortRequested) this.agent?.abort('user-cancelled')
       let projected: ChatEvent | null
       try {
         projected = projectAgentEvent(ev)
       } catch (e) {
-        // SDK 协议违约（如终态域外值）：结构化上报而不是静默吞掉
+        // SDK 协议违约（如 tool-result part 缺失）：结构化上报而不是静默吞掉
         logger.error('agent event projection failed', e)
         this.emit({ type: 'run-finished', status: 'error', outputText: '', errorMessage: String(e) })
         return

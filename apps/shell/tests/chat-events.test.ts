@@ -51,33 +51,13 @@ describe('projectAgentEvent', () => {
     ).toThrow(/tool-result part/)
   })
 
-  it('run-finished completed → completed + outputText', () => {
-    const result = { status: 'completed', outputText: 'done', error: undefined }
-    expect(projectAgentEvent(ev({ type: 'run-finished', result }))).toEqual({
-      type: 'run-finished',
-      status: 'completed',
-      outputText: 'done',
-      errorMessage: null
-    })
+  it('run 终态事件不投影（终态唯一来源 = run() 返回值，杜绝双发）', () => {
+    expect(projectAgentEvent(ev({ type: 'run-finished', result: { status: 'completed', outputText: 'done' } }))).toBeNull()
+    expect(projectAgentEvent(ev({ type: 'run-failed', error: new Error('boom') }))).toBeNull()
   })
 
-  it('run-finished aborted → aborted', () => {
-    const result = { status: 'aborted', outputText: '', error: undefined }
-    expect(projectAgentEvent(ev({ type: 'run-finished', result }))).toMatchObject({ status: 'aborted' })
-  })
-
-  it('run-failed → error 终态（携带错误消息）', () => {
-    expect(projectAgentEvent(ev({ type: 'run-failed', error: new Error('boom') }))).toEqual({
-      type: 'run-finished',
-      status: 'error',
-      outputText: '',
-      errorMessage: 'boom'
-    })
-  })
-
-  it('未知终态 → 抛错（不静默归类）', () => {
-    const result = { status: 'mystery-state', outputText: '', error: undefined }
-    expect(() => projectAgentEvent(ev({ type: 'run-finished', result }))).toThrow(/未知的 agent run 终态/)
+  it('未知终态域不再由投影处理（终态单源后无法到达，防御性断言 null）', () => {
+    expect(projectAgentEvent(ev({ type: 'run-finished', result: { status: 'mystery-state', outputText: '' } }))).toBeNull()
   })
 
   it('v1 不消费的事件 → null（不发送）', () => {
