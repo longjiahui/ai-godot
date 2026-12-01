@@ -66,8 +66,14 @@ export function err(code: string, message: string): Envelope<never> {
   return { c: code, data: null, message }
 }
 
-/** 任意抛出物 → { code, message, details }（审计与信封共用）。 */
+/** 任意抛出物 → { code, message, details }（审计与信封共用）。
+ * details 并入 message：外部驾驶者（MCP/HTTP）只看得到 code+message，
+ * 排障必需的尾迹（stdoutTail 等）不随行会被截断在审计表里（M2 实测教训）。
+ * 超长由调用方 RESULT_CAP 截断兜底。 */
 export function describeError(e: unknown): { code: string; message: string } {
-  if (isGatewayError(e)) return { code: e.code, message: e.message }
+  if (isGatewayError(e)) {
+    const tail = e.details === undefined ? '' : ` | ${JSON.stringify(e.details)}`
+    return { code: e.code, message: e.message + tail }
+  }
   return { code: ErrorCode.Internal, message: e instanceof Error ? e.message : String(e) }
 }
