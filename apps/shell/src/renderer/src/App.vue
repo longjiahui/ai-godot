@@ -1,11 +1,11 @@
 <script setup lang="ts">
-// workspace 页（projectId 窗口绑定）：左列（SessionSidebar）｜ 舞台（agent chat）｜ 右侧（GamePreview）。
+// workspace 页（projectId 窗口绑定）：左列（SessionSidebar）｜ 舞台（agent chat）｜ 右列（FileManager）。
 // 项目配套由 main 随窗启动（gateway + editor 常驻，状态徽标经 app:companion-status 推送）；
 // 会话/对话/实机全部绑定本窗项目（不可切换；切换项目 = 回 manager 开别的窗）。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleDot, LoaderCircle } from 'lucide-vue-next'
 import { AuiProvider } from '@assistant-ui/vue'
-import GamePreview from '@/components/GamePreview.vue'
+import FileManager from '@/components/FileManager.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
 import StageMessages from '@/components/StageMessages.vue'
 import StagePromptInput from '@/components/StagePromptInput.vue'
@@ -93,8 +93,8 @@ onBeforeUnmount(() => {
         </div>
       </main>
 
-      <!-- 右侧板块：实机游戏预览（Play/Stop 互斥 + 实机 stage，恒绑定本窗项目） -->
-      <GamePreview />
+      <!-- 右列：文件管理器（真实文件树 + 场景预览/整项目运行双入口；GamePreview 卸载留盘可换回） -->
+      <FileManager />
     </div>
   </div>
 </template>

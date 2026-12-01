@@ -11,8 +11,11 @@ import {
   type ChatThreadMeta,
   type ChatThreadPayload,
   type CompanionStatus,
+  type EmbedPayload,
   type EmbedResult,
   type Envelope,
+  type FsChangedEvent,
+  type FsNode,
   type ProjectCreateOutcome,
   type ProjectCreatePayload,
   type ProjectMeta,
@@ -83,10 +86,20 @@ const api = {
     ipcRenderer.invoke(IPC.chatThreadsRename, { threadId, title }),
   /** 删除会话 */
   chatThreadsDelete: (threadId: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatThreadsDelete, { threadId }),
-  /** 实机收编本窗项目（官方 --wid 机制） */
-  embed: (): Promise<Envelope<EmbedResult>> => ipcRenderer.invoke(IPC.embed),
+  /** 实机收编（官方 --wid 机制）；payload 缺省 = 整项目运行，{scenePath} = 直跑项目内指定场景 */
+  embed: (payload?: EmbedPayload): Promise<Envelope<EmbedResult>> => ipcRenderer.invoke(IPC.embed, payload ?? {}),
   /** 解除收编并停止 Godot 进程 */
   release: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.release),
+  /** 读取本窗项目文件树（受控遍历；无载荷，按窗绑定解析） */
+  fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
+  /** 订阅项目文件树变更流（main 合并去抖后推送）；返回取消订阅函数 */
+  onFsEvent: (cb: (ev: FsChangedEvent) => void): (() => void) => {
+    const listener = (_e: unknown, ev: FsChangedEvent): void => cb(ev)
+    ipcRenderer.on(IPC.fsEvents, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC.fsEvents, listener)
+    }
+  },
   /** 推送跟随 div 的矩形上报流（streamId+seq 单调，DIP，相对内容区） */
   setStageRect: (report: StageRectReport): void => {
     ipcRenderer.send(IPC.stageRect, report)

@@ -11,14 +11,15 @@ import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { ServiceError } from './errors'
 import { logger } from './logger'
-import { IPC, type CompanionStatus } from '../shared/ipc'
+import { IPC, type CompanionStatus, type FsChangedEvent } from '../shared/ipc'
 import { createWindow } from './window'
 import { GatewayManager } from './gateway/manager'
 import { ChatService } from './chat/chat-service'
 import { EmbedController, type PlayTarget } from './win32/embed'
 import { RectScheduler } from './win32/rect-scheduler'
 import { createStageRectGate, type StageRectGate } from './win32/stage-gate'
-import { resolveGodotPaths, launchGodotProject, type GodotPaths } from './godot/launcher'
+import { resolveGodotPaths, launchGodotProject, type GodotLaunchOptions, type GodotPaths } from './godot/launcher'
+import { startProjectFsWatch, type ProjectFsWatch } from './fs/watch'
 
 /** 端口对分配（HTTP/WS 各自独立探测空闲；范围避开常用服务段）。 */
 const PORT_RANGE_HTTP: Readonly<[number, number]> = [8100, 8199]
@@ -55,6 +56,8 @@ export interface CompanionSession {
   playTarget: PlayTarget
   /** 实机收编（懒建：首个 embed invoke 时创建 rect worker 与跟随链） */
   ensureEmbed(): { embedder: EmbedController; gate: StageRectGate }
+  /** 项目文件树 watch（懒建：首个 fs:tree 调用时创建；变更合并去抖后按窗推送 fs-changed） */
+  ensureFsWatch(): void
   /** 释放（workspace 关闭/退出时调用；幂等） */
   dispose(): void
 }
@@ -150,6 +153,7 @@ export class CompanionRegistry {
 
     let embedder: EmbedController | null = null
     let gate: StageRectGate | null = null
+    let fsWatch: ProjectFsWatch | null = null
 
     const session: CompanionSession = {
       projectId: input.projectId,
@@ -171,8 +175,13 @@ export class CompanionRegistry {
           gate = createStageRectGate()
           embedder = new EmbedController({
             win: winAtCreate,
-            launch: (parentHwnd) =>
-              launchGodotProject(godotPaths, input.projectPath, { embedParentHwnd: parentHwnd }),
+            launch: (parentHwnd, target) => {
+              // target 由 embed handler 组装（projectPath 单点在 session）；project-scene 臂转发
+              // scenePath 注入位置参数——漏转发会静默退化成整项目直跑（场景预览契约失效）
+              const opts: GodotLaunchOptions = { embedParentHwnd: parentHwnd }
+              if (target.kind === 'project-scene') opts.scenePath = target.scenePath
+              return launchGodotProject(godotPaths, input.projectPath, opts)
+            },
             rects: new RectScheduler(this.deps.workerDir, {
               onRecovered: () => embedder?.reapplyRect()
             }),
@@ -186,8 +195,25 @@ export class CompanionRegistry {
         }
         return { embedder, gate }
       },
+      ensureFsWatch: () => {
+        if (fsWatch === null) {
+          try {
+            fsWatch = startProjectFsWatch(input.projectPath, () => {
+              if (session.window !== null && !session.window.isDestroyed()) {
+                session.window.webContents.send(IPC.fsEvents, { type: 'fs-changed' } satisfies FsChangedEvent)
+              }
+            })
+            logger.info('fs watch created', { projectId: input.projectId })
+          } catch (e) {
+            // 监听创建失败不阻断文件树装载：树冻结 + 手动刷新兜底，下次 fs:tree 调用重试
+            logger.warn('fs watch create failed（手动刷新兜底）', { projectId: input.projectId, error: String(e) })
+          }
+        }
+      },
       dispose: () => {
         if (this.sessions.get(input.projectId) === session) this.sessions.delete(input.projectId)
+        fsWatch?.close()
+        fsWatch = null
         embedder?.dispose()
         gate = null
         session.chat.dispose()

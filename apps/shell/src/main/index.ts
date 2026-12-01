@@ -5,6 +5,8 @@ import { logger } from './logger'
 import { ServiceError } from './errors'
 import { pickDirectory } from './dialogs'
 import { CompanionRegistry } from './companion'
+import { readProjectTree } from './fs/tree'
+import type { PlayTarget } from './win32/embed'
 import {
   createProjectFromTemplate,
   precheckRegisterDir,
@@ -199,13 +201,24 @@ app.whenReady().then(() => {
     if (!autoEmbed) throw new ServiceError('E_EMBED_DISABLED', '自动收编已禁用（ANFOGAME_AUTO_EMBED=0）')
     const session = sessionOf(event)
     const { embedder } = session.ensureEmbed()
-    return embedder.embed(session.playTarget)
+    // 场景预览载荷 → project-scene 臂（projectPath 仍以 session 为单点解析）；缺省 = 现有实机试玩
+    const target: PlayTarget =
+      payload.scenePath !== undefined
+        ? { kind: 'project-scene', projectPath: session.projectPath, scenePath: payload.scenePath }
+        : session.playTarget
+    return embedder.embed(target)
   })
   handleWithSender(IPC.release, (_payload, event) => {
     const session = sessionOf(event)
     const { embedder } = session.ensureEmbed()
     embedder.release()
     return null
+  })
+  handleWithSender(IPC.fsTree, (_payload, event) => {
+    const session = sessionOf(event)
+    // 树装载即确保 watch 在位（懒建；变更合并去抖后按窗推送 fs-changed）
+    session.ensureFsWatch()
+    return readProjectTree(session.projectPath)
   })
 
   // 跟随矩形上报流：传输端时序门（streamId+seq 单调，乱序/重放丢弃）——按 sender 路由到所属会话

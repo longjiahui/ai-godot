@@ -1,64 +1,256 @@
 <script setup lang="ts">
 /**
- * 文件管理器（原型，当前未挂载——第三列由 GamePreview 占位；保留待接真实 fs 面）。
- * 左 = 项目的文件树（mock，真实实现 = gateway fs 面在路径监禁内读取）；右 = 预览 Stage 占位。
- * 项目名由宿主传入（workspace 绑定项目；launcher 不挂载本组件）。
+ * 文件管理器（workspace 右列）：左真实文件树（fs:tree + fs watch 实时刷新 + 手动刷新兜底）；
+ * 右预览区 = 场景卡（选中 .tscn/.scn → Play 直跑该场景并收编）/ 类型占位。
+ * 头部 Play/Stop toggle = 整项目实机运行（embed 无载荷，承接原 GamePreview 入口）。
+ * 场景预览与整项目运行共用同一 phase 状态机与 embed 槽——机制上天然互斥
+ * （embed 幂等重入先停旧实例；godot-exit 广播把被顶掉入口的相位拉回 idle）。
+ * phase 机语言与 GamePreview 一致：floating 降级展示原因；卸载自动 release 防孤儿窗口。
  */
-import { computed, ref } from 'vue'
-import { buildMockTree, countFiles } from '@/composables/useFileManager'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { Play, RefreshCw, Square, TriangleAlert } from 'lucide-vue-next'
+import { useStageFollow } from '@/stage/useStageFollow'
+import { ShellError } from '@/lib/shell'
+import { countFiles, loadProjectTree, type FileNode } from '@/composables/useFileManager'
 import FileTreeItem from '@/components/file-manager/FileTreeItem.vue'
-import type { FileNode } from '@/composables/useFileManager'
+import type { EmbedResult, Envelope, ShellEvent } from '../../../shared/ipc'
 
-const props = defineProps<{ projectName?: string }>()
+type Phase = 'idle' | 'launching' | 'embedded' | 'floating' | 'error'
 
-const tree = computed(() => (props.projectName !== undefined && props.projectName !== '' ? buildMockTree({ name: props.projectName }) : []))
+/* ----------------------------- 文件树数据面 ----------------------------- */
+
+const tree = ref<FileNode[]>([])
+const loadError = ref<string | null>(null)
+const treeLoading = ref(false)
+
+async function reloadTree(): Promise<void> {
+  treeLoading.value = true
+  try {
+    tree.value = await loadProjectTree()
+    loadError.value = null
+  } catch (e) {
+    loadError.value = e instanceof ShellError ? `${e.code}: ${e.message}` : String(e)
+  } finally {
+    treeLoading.value = false
+  }
+}
+void reloadTree()
+
 const fileCount = computed(() => countFiles(tree.value))
 
 const selectedFile = ref<FileNode | null>(null)
-
 function onSelect(node: FileNode): void {
   selectedFile.value = node
 }
+
+const isScene = (node: FileNode): boolean => node.type === 'file' && /\.(tscn|scn)$/i.test(node.path)
+const selectedScene = computed<FileNode | null>(() =>
+  selectedFile.value !== null && isScene(selectedFile.value) ? selectedFile.value : null
+)
+
+/* ----------------------------- 收编状态机（双入口共用） ----------------------------- */
+
+const phase = ref<Phase>('idle')
+const floatingReason = ref<string | null>(null)
+const errorMsg = ref<string | null>(null)
+/** 本组件最近一次收编实例的 pid（embed 结果回填）：godot-exit 只复位自己启动的实例。 */
+const startedPid = ref<number | null>(null)
+
+const el = ref<Element | null>(null)
+useStageFollow(el, (report) => window.shell.setStageRect(report))
+
+const showStage = computed(() => phase.value === 'launching' || phase.value === 'embedded' || phase.value === 'floating')
+
+const unsubShell = window.shell.onShellEvent((ev: ShellEvent) => {
+  if (ev.type === 'godot-exit') {
+    // godot-exit 是按窗广播：只复位「本组件启动的实例」（pid 回填自 embed 结果）。
+    // launching 期自身 pid 尚未回填（startedPid=null）→ 不复位，由 in-flight invoke 的
+    // embedded/floating/error 终态收敛（main 侧 15s 窗口超时兜底）——否则 foreign/stale
+    // 退出广播会误清相位（实测：重入顶替后旧实例滞后退出打断新实例 launching）。
+    if (ev.pid === startedPid.value) {
+      phase.value = 'idle'
+      floatingReason.value = null
+      startedPid.value = null
+    }
+  }
+})
+
+// fs watch 推送（main 合并去抖后）→ 重载树；播放态也照常刷新，Stop 后树即最新
+const unsubFs = window.shell.onFsEvent(() => {
+  void reloadTree()
+})
+
+async function startEmbed(invoke: () => Promise<Envelope<EmbedResult>>): Promise<void> {
+  if (phase.value !== 'idle') return
+  errorMsg.value = null
+  floatingReason.value = null
+  phase.value = 'launching'
+  try {
+    const res = await invoke()
+    if (res.c !== 0) throw new ShellError(res.c, res.message)
+    startedPid.value = res.data.pid
+    if (res.data.mode === 'embedded') {
+      phase.value = 'embedded'
+    } else {
+      // 官方同款降级：浮动窗口，Godot 继续运行
+      phase.value = 'floating'
+      floatingReason.value = res.data.reason
+    }
+  } catch (e) {
+    phase.value = 'error'
+    errorMsg.value = e instanceof ShellError ? `${e.code}: ${e.message}` : String(e)
+  }
+}
+
+/** 头部 Play：整项目实机运行（embed 无载荷 = 现有实机试玩语义）。 */
+function playProject(): void {
+  void startEmbed(() => window.shell.embed())
+}
+
+/** 场景卡 Play：直跑项目内指定场景并收编（embed {scenePath}；scenePath 为树给出的 POSIX 相对路径）。 */
+function playScene(): void {
+  if (selectedScene.value === null) return
+  const scenePath = selectedScene.value.path
+  void startEmbed(() => window.shell.embed({ scenePath }))
+}
+
+async function stop(): Promise<void> {
+  if (phase.value === 'idle') return
+  const prev = phase.value
+  phase.value = 'idle'
+  floatingReason.value = null
+  startedPid.value = null
+  const res = await window.shell.release()
+  if (res.c !== 0) {
+    // E_NOT_EMBEDDED（godot 已自退）等回落态无害；其余恢复原相位并结构化展示
+    if (res.c !== 'E_NOT_EMBEDDED') {
+      phase.value = prev
+      errorMsg.value = `${res.c}: ${res.message}`
+      return
+    }
+  }
+  errorMsg.value = null
+}
+
+onBeforeUnmount(() => {
+  unsubShell()
+  unsubFs()
+  // 卸载自动 release（防孤儿收编窗口；fire-and-forget——进程退出路径主进程兜底）
+  if (phase.value === 'embedded' || phase.value === 'floating' || phase.value === 'launching') {
+    void window.shell.release()
+  }
+})
 </script>
 
 <template>
-  <aside class="flex w-[400px] flex-none border-l border-border bg-card/40">
-    <!-- 左：文件树 -->
-    <div class="flex min-h-0 w-56 flex-none flex-col">
-      <div class="p-3 text-[11px] font-medium text-muted-foreground">
-        文件 · {{ projectName ?? '—' }} · {{ fileCount }}
-      </div>
-      <div
-        v-if="projectName !== undefined && projectName !== ''"
-        class="min-h-0 flex-1 overflow-y-auto pb-1"
-      >
-        <FileTreeItem
-          v-for="node in tree"
-          :key="node.path"
-          :node="node"
-          :depth="0"
-          :selected-path="selectedFile?.path ?? null"
-          @select="onSelect"
-        />
-      </div>
-      <div v-else class="flex-1 px-3 py-8 text-[11px] leading-relaxed text-muted-foreground">
-        选择项目后显示项目文件
+  <aside class="flex w-[400px] flex-none flex-col border-l border-border bg-card/40">
+    <!-- 头部：标题居左；手动刷新 + Play/Stop 互斥 toggle（整项目运行）居右 -->
+    <div class="flex flex-none items-center justify-between p-3">
+      <span class="text-[11px] font-medium text-muted-foreground">文件 · {{ fileCount }}</span>
+      <div class="flex items-center gap-1">
+        <button
+          data-testid="tree-refresh"
+          class="inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          :disabled="treeLoading"
+          title="刷新文件树"
+          @click="reloadTree"
+        >
+          <RefreshCw class="size-3" :class="treeLoading ? 'animate-spin motion-reduce:animate-none' : ''" />
+        </button>
+        <button
+          v-if="phase === 'idle' || phase === 'error'"
+          data-testid="preview-play"
+          class="inline-flex size-7 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-colors hover:bg-primary/90"
+          title="运行整项目（实机）"
+          @click="playProject"
+        >
+          <Play class="size-3.5" />
+        </button>
+        <button
+          v-else
+          data-testid="preview-stop"
+          class="inline-flex size-7 items-center justify-center rounded-sm border border-destructive/50 text-destructive transition-colors hover:bg-destructive/10"
+          title="停止"
+          @click="stop"
+        >
+          <Square class="size-3" />
+        </button>
       </div>
     </div>
 
-    <!-- 右：预览 Stage（暂未集成） -->
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <template v-if="selectedFile">
-        <div class="path-tail px-3 pb-1 pt-3 text-[10px] text-muted-foreground/80">
-          <span class="text-foreground">{{ selectedFile.name }}</span>
-          {{ selectedFile.path }}
+    <!-- 播放态：树列隐藏，400px 全宽让给收编 stage -->
+    <div v-if="showStage" class="mx-3 mb-3 min-h-0 flex-1 overflow-hidden rounded-sm bg-black">
+      <div ref="el" class="relative h-full">
+        <!-- 启动/降级覆盖层（pointer-events 关闭，不挡收编窗口输入） -->
+        <div
+          v-if="phase === 'launching' || phase === 'floating'"
+          class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2"
+        >
+          <span v-if="phase === 'launching'" class="flex items-center gap-2 text-xs text-foreground">
+            <span class="size-2 animate-pulse rounded-full bg-chart-2 motion-reduce:animate-none" />
+            正在启动实机…
+          </span>
+          <p v-else class="px-4 text-center text-[11px] leading-4 text-chart-3">
+            收编失败，已降级浮动窗口（Godot 继续运行）：{{ floatingReason }}
+          </p>
         </div>
-        <div class="flex flex-1 items-center justify-center p-6">
-          <p class="text-center text-xs text-muted-foreground">文件预览即将集成</p>
+      </div>
+    </div>
+
+    <!-- 空闲态：左树列 + 右预览区 -->
+    <div v-else class="flex min-h-0 flex-1">
+      <!-- 左树列：装载失败结构化展示（code: message），不吞 -->
+      <div class="flex min-h-0 w-56 flex-none flex-col">
+        <div v-if="loadError !== null" class="px-3 py-8 text-[11px] leading-relaxed text-destructive">
+          <TriangleAlert class="mr-1 inline size-3 align-[-2px]" />
+          {{ loadError }}
         </div>
-      </template>
-      <div v-else class="flex flex-1 items-center justify-center p-6">
-        <p class="text-center text-xs text-muted-foreground">选择文件以预览</p>
+        <div v-else-if="tree.length === 0" class="flex-1 px-3 py-8 text-[11px] leading-relaxed text-muted-foreground">
+          项目暂无文件
+        </div>
+        <div v-else class="min-h-0 flex-1 overflow-y-auto pb-1">
+          <FileTreeItem
+            v-for="node in tree"
+            :key="node.path"
+            :node="node"
+            :depth="0"
+            :selected-path="selectedFile?.path ?? null"
+            @select="onSelect"
+          />
+        </div>
+      </div>
+
+      <!-- 右预览区：场景卡 / 类型占位 / 启动错误 -->
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div v-if="phase === 'error'" class="flex flex-1 items-center justify-center p-6">
+          <p class="text-center text-xs text-destructive">
+            <TriangleAlert class="mr-1 inline size-3 align-[-2px]" />
+            {{ errorMsg }}
+          </p>
+        </div>
+        <template v-else-if="selectedFile !== null">
+          <div class="path-tail px-3 pb-1 pt-3 text-[10px] text-muted-foreground/80">
+            <span class="text-foreground">{{ selectedFile.name }}</span>
+            {{ selectedFile.path }}
+          </div>
+          <div v-if="selectedScene !== null" class="flex flex-1 flex-col items-center justify-center gap-3 p-6">
+            <button
+              data-testid="scene-play"
+              class="inline-flex items-center gap-1.5 rounded-sm bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
+              @click="playScene"
+            >
+              <Play class="size-3" />
+              运行该场景
+            </button>
+            <p class="text-center text-[11px] leading-4 text-muted-foreground">实机运行该场景（可交互），不是静态快照</p>
+          </div>
+          <div v-else class="flex flex-1 items-center justify-center p-6">
+            <p class="text-center text-xs text-muted-foreground">该类型文件预览即将集成</p>
+          </div>
+        </template>
+        <div v-else class="flex flex-1 items-center justify-center p-6">
+          <p class="text-center text-xs text-muted-foreground">选择场景文件以预览</p>
+        </div>
       </div>
     </div>
   </aside>

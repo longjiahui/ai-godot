@@ -12,6 +12,10 @@ export const IPC = {
   stageRect: 'shell:stage-rect',
   /** send：main → renderer，生命周期事件流 */
   events: 'shell:events',
+  /** invoke：读取本窗项目的文件树（受控遍历；无载荷，按 sender 窗口绑定解析项目） */
+  fsTree: 'fs:tree',
+  /** send：main → renderer，项目文件树变更事件（fs watch 合并去抖后的推送） */
+  fsEvents: 'fs:events',
   /** invoke：renderer → main，发送一条用户消息并启动 agent run */
   chatSend: 'chat:send',
   /** invoke：renderer → main，中止当前 run */
@@ -115,7 +119,9 @@ export const ErrorCode = {
   /** 收编失败兜底归类（非预期错误路径的降级原因） */
   EmbedFailed: 'E_EMBED_FAILED',
   /** 当前没有可解除的收编 */
-  NotEmbedded: 'E_NOT_EMBEDDED'
+  NotEmbedded: 'E_NOT_EMBEDDED',
+  /** 场景启动参数非法（越界/绝对路径/空段/非场景扩展名/文件不存在） */
+  GodotBadScene: 'E_GODOT_BAD_SCENE'
 } as const
 
 /** 统一响应信封：c=0 正常；c 为业务错误码字符串时 data 恒为 null、message 仅展示。 */
@@ -134,6 +140,20 @@ export function unwrapEnvelope<T>(env: Envelope<T>): T {
   if (env.c === 0) return env.data
   throw new Error(`${env.c}: ${env.message}`)
 }
+
+/* ============================== 项目文件树（fs:tree / fs:events） ============================== */
+
+/** 项目文件树节点（fs:tree 返回面；renderer 的 FileNode 必须是本类型别名，禁止手写同构模型）。 */
+export interface FsNode {
+  name: string
+  /** 项目内相对路径（POSIX 分隔符） */
+  path: string
+  type: 'file' | 'dir'
+  children?: FsNode[]
+}
+
+/** 项目文件树变更事件（fs watch 合并去抖后的推送；renderer 收到即重调 fs:tree）。 */
+export type FsChangedEvent = { type: 'fs-changed' }
 
 /* ============================== chat（M3） ============================== */
 
@@ -300,9 +320,18 @@ export interface TestRunResult {
   stderrTail: string
 }
 
-/** 载荷守卫：embed 无载荷（恒绑定本窗项目）。 */
-export function isEmbedPayload(v: unknown): v is Record<string, never> {
-  return v === undefined || v === null || (typeof v === 'object' && Object.keys(v).length === 0)
+/** 收编载荷：scenePath 缺省 = 实机试玩（现有语义不变）；带值 = 直跑项目内指定场景（场景预览）。 */
+export interface EmbedPayload {
+  /** 项目内相对路径（POSIX 分隔符，可带 res:// 前缀）；缺省 = 实机试玩 */
+  scenePath?: string
+}
+
+/** 载荷守卫：embed 可选载荷（无载荷或 {scenePath?}；scenePath 必须非空串）。 */
+export function isEmbedPayload(v: unknown): v is EmbedPayload {
+  if (v === undefined || v === null) return true
+  if (typeof v !== 'object') return false
+  const s = (v as Record<string, unknown>)['scenePath']
+  return s === undefined || (typeof s === 'string' && s !== '')
 }
 
 /** 载荷守卫：三模式创建体（判别）。 */

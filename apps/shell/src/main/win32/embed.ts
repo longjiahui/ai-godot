@@ -71,8 +71,11 @@ export interface EmbedControllerDeps {
   onEvent: (ev: ShellEvent) => void
 }
 
-/** 收编目标：官方 demo（M0 回归）或 gateway 注册的项目（M3 项目感知试玩）。 */
-export type PlayTarget = { kind: 'demo' } | { kind: 'project'; projectPath: string }
+/** 收编目标：官方 demo（M0 回归）/ 项目实机试玩（恒本窗项目）/ 项目内指定场景（场景预览）。 */
+export type PlayTarget =
+  | { kind: 'demo' }
+  | { kind: 'project'; projectPath: string }
+  | { kind: 'project-scene'; projectPath: string; scenePath: string }
 
 type Mode = 'none' | 'embedded' | 'floating'
 
@@ -166,16 +169,20 @@ export class EmbedController {
 
   private handleExit(pid: number, code: number | null): void {
     const wasCurrent = this.pid === pid
-    this.child = null
-    this.pid = null
-    this.hwnd = null
-    this.mode = 'none'
+    if (wasCurrent) {
+      this.child = null
+      this.pid = null
+      this.hwnd = null
+      this.mode = 'none'
+    }
     if (!this.disposed) {
-      logger.info('godot exited', { pid, code })
+      logger.info('godot exited', { pid, code, stale: !wasCurrent })
       this.deps.onEvent({ type: 'godot-exit', pid, code })
     }
     if (!wasCurrent) {
-      // 旧实例的滞后退出事件：状态已指向新实例，只记录不通知
+      // 旧实例的滞后退出事件（重入 embed 先停旧触发）：只广播、不复位状态——
+      // 复位会清掉新实例的 child/pid，使其 release() 变 no-op 产生孤儿 Godot；
+      // renderer 靠本事件把被顶掉的旧组件相位拉回 idle（互斥语义的 UI 侧收敛）。
       logger.debug('stale godot exit ignored', { pid, code })
     }
   }

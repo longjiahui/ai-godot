@@ -57,6 +57,29 @@ function pipeLog(stream: NodeJS.ReadableStream, kind: 'stdout' | 'stderr'): void
 export interface GodotLaunchOptions {
   /** 官方 --wid 收编：游戏进程自己把窗口 parent 到该 HWND（值为 Electron 主窗口 HWND） */
   embedParentHwnd?: number
+  /** 场景预览：项目内相对场景路径（POSIX 或 res:// 前缀），经 normalizeSceneArg 校验后作位置参数注入 */
+  scenePath?: string
+}
+
+/** 场景扩展名白名单（场景预览只直跑场景文件）。 */
+const SCENE_EXTENSIONS = ['.tscn', '.scn'] as const
+
+/**
+ * 场景启动参数规范化（安全边界单点）：路径监禁在项目内，任一规则失败抛 E_GODOT_BAD_SCENE。
+ * 规则：`\` 归一 `/`；剥 `res://` 前缀；非空且非绝对路径（`/` 或盘符开头）；分段无空/`.`/`..`；
+ * 扩展名在白名单内（大小写不敏感）。返回规范化 POSIX 相对路径。
+ */
+export function normalizeSceneArg(scenePath: string): string {
+  let p = scenePath.replaceAll('\\', '/')
+  if (p.toLowerCase().startsWith('res://')) p = p.slice('res://'.length)
+  const absolute = p === '' || p.startsWith('/') || /^[a-zA-Z]:/.test(p)
+  if (absolute || p.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+    throw new ServiceError(ErrorCode.GodotBadScene, `场景路径必须是项目内相对路径（拒绝绝对路径与 . / .. 空段）: ${scenePath}`)
+  }
+  if (!SCENE_EXTENSIONS.some((ext) => p.toLowerCase().endsWith(ext))) {
+    throw new ServiceError(ErrorCode.GodotBadScene, `场景扩展名必须是 ${SCENE_EXTENSIONS.join(' / ')} 之一: ${scenePath}`)
+  }
+  return p
 }
 
 /** 内部共用 spawn：目录须含 project.godot；--wid 收编参数在此统一注入。 */
@@ -69,6 +92,14 @@ function launchGodotDir(paths: GodotPaths, projectDir: string, opts: GodotLaunch
   }
 
   const args = ['--path', projectDir, ...resolveExtraArgs(env)]
+  if (opts.scenePath !== undefined) {
+    const sceneArg = normalizeSceneArg(opts.scenePath)
+    if (!existsSync(path.join(projectDir, sceneArg))) {
+      throw new ServiceError(ErrorCode.GodotBadScene, `场景文件不存在: ${sceneArg}`)
+    }
+    // 位置参数与选项任意顺序均可解析（Godot CLI 实测）；场景放在 --wid 之前保持选项收尾
+    args.push(sceneArg)
+  }
   if (opts.embedParentHwnd !== undefined && opts.embedParentHwnd !== 0) {
     args.push('--wid', String(opts.embedParentHwnd))
   }
