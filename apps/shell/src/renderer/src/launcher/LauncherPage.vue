@@ -12,7 +12,7 @@ import { isShellError } from '@/lib/shell'
 import { rowErrorText, useLauncher, type LauncherRow } from '@/composables/useLauncher'
 import type { ProjectDialogResult } from '@/dialogs/EditOrCreateProjectDialog.vue'
 
-const { rows, listError, booting, reload, refreshRunning, addDiscovered, removeFromList, updateMeta, launch } = useLauncher()
+const { rows, listError, booting, reload, refreshRunning, addDiscovered, addPathToList, removeFromList, launch } = useLauncher()
 
 const busy = ref(false)
 const actionError = ref<string | null>(null)
@@ -25,18 +25,11 @@ function titleOf(row: LauncherRow): string {
 
 async function openCreate(): Promise<void> {
   const result = await dialogs.EditOrCreateProjectDialog({})
+  // 创建/登记已在对话框内完成（pending 态保持打开）；此处只把新项目路径入列并刷新
   if (!(result.type === 'resolve' && 'value' in result) || result.value === null) return
-  const value = result.value
-  if (value.op !== 'create') return
-  busy.value = true
-  actionError.value = null
-  try {
-    await window.shell.projectCreate(value.payload)
+  if (result.value.op === 'create') {
+    addPathToList(result.value.project.path)
     await reload()
-  } catch (e) {
-    actionError.value = isShellError(e) ? `${e.code}: ${e.message}` : String(e)
-  } finally {
-    busy.value = false
   }
 }
 
@@ -45,18 +38,8 @@ async function openEdit(row: LauncherRow): Promise<void> {
   const result = await dialogs.EditOrCreateProjectDialog({
     project: { name: row.meta.name, description: row.meta.description, path: row.meta.path }
   })
-  if (!(result.type === 'resolve' && 'value' in result) || result.value === null) return
-  const value = result.value
-  if (value.op !== 'edit') return
-  busy.value = true
-  actionError.value = null
-  try {
-    await updateMeta(value.path, { name: value.name, description: value.description })
-  } catch (e) {
-    actionError.value = isShellError(e) ? `${e.code}: ${e.message}` : String(e)
-  } finally {
-    busy.value = false
-  }
+  // 编辑已在对话框内完成（成功才 resolve）
+  if (result.type === 'resolve' && 'value' in result && result.value !== null) await reload()
 }
 
 async function openRemove(row: LauncherRow): Promise<void> {

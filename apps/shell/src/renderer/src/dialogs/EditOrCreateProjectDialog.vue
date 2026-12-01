@@ -3,15 +3,17 @@
 // 泛型里，都会使 volar 的 props/expose 推导退化（props 槽被 DialogExposed<T> 的值顶替）。
 // 因此这里用文件内局部类型并导出，与 useProjects 的载荷类型保持同构（gateway ProjectCreateBody
 // 判别 union / PATCH 语义），由提交内的调用方结构化消费。
+export type ProjectMetaView = {
+  id: string
+  name: string
+  description: string | null
+  path: string
+  createdAt: string
+}
+
 export type ProjectDialogResult =
-  | {
-      op: 'create'
-      payload:
-        | { mode: 'template'; name: string; description?: string; dir: string; template: 'minimal-2d' }
-        | { mode: 'empty'; name: string; description?: string; dir: string }
-        | { mode: 'register'; name: string; description?: string; dir: string; injectPlugin: boolean }
-    }
-  | { op: 'edit'; path: string; name: string; description: string | null }
+  | { op: 'create'; project: ProjectMetaView }
+  | { op: 'edit'; project: ProjectMetaView }
 
 export type ProjectDialogProps = {
   /** 编辑模式（提供即编辑：仅 name/description 可改，path 恒不可改） */
@@ -32,6 +34,7 @@ import {
   createDialogExpose,
   type DialogExposed
 } from '@anfo/vite-dialogs-plugin/runtime'
+import { callShell, ShellError } from '@/lib/shell'
 
 const props = defineProps<ProjectDialogProps>()
 
@@ -130,7 +133,7 @@ async function submit(): Promise<void> {
   if (!valid.value || submitting.value) return
   submitError.value = null
   // 登记模式最终预检（目录可能已变化）
-  if (mode.value === 'register') {
+  if (mode.value === 'register' && !isEdit.value) {
     await runPrecheck()
     const p = precheck.value
     if (p === null || !p.hasProjectGodot) {
@@ -138,35 +141,31 @@ async function submit(): Promise<void> {
       return
     }
   }
+  // 落盘在本对话框内执行（创建链可达数分钟）：pending 态保持打开，成功才 resolve，失败留在原处显示错误
   submitting.value = true
   try {
     if (props.project !== undefined) {
       const desc = description.value.trim()
-      resolve({
-        op: 'edit',
-        path: props.project.path,
-        name: name.value.trim(),
-        description: desc === '' ? null : desc
-      })
-      return
-    }
-    if (mode.value === 'register') {
-      resolve({
-        op: 'create',
-        payload: {
-          mode: 'register',
+      const meta = await callShell(
+        window.shell.projectUpdate({
+          path: props.project.path,
           name: name.value.trim(),
-          ...(trimmedDescription() === undefined ? {} : { description: trimmedDescription() }),
-          dir: dir.value.trim(),
-          injectPlugin: injectPlugin.value
-        }
-      })
+          description: desc === '' ? null : desc
+        })
+      )
+      resolve({ op: 'edit', project: meta })
       return
     }
-    resolve({
-      op: 'create',
-      payload:
-        mode.value === 'template'
+    const payload: Parameters<typeof window.shell.projectCreate>[0] =
+      mode.value === 'register'
+        ? {
+            mode: 'register',
+            name: name.value.trim(),
+            ...(trimmedDescription() === undefined ? {} : { description: trimmedDescription() }),
+            dir: dir.value.trim(),
+            injectPlugin: injectPlugin.value
+          }
+        : mode.value === 'template'
           ? {
               mode: 'template',
               name: name.value.trim(),
@@ -180,10 +179,14 @@ async function submit(): Promise<void> {
               ...(trimmedDescription() === undefined ? {} : { description: trimmedDescription() }),
               dir: dir.value.trim()
             }
-    })
-  } finally {
+    const outcome = await callShell(window.shell.projectCreate(payload))
+    resolve({ op: 'create', project: outcome.project })
+  } catch (e) {
+    submitError.value = e instanceof ShellError ? `${e.code}: ${e.message}` : String(e)
     submitting.value = false
+    return
   }
+  submitting.value = false
 }
 
 function onKeyDown(event: KeyboardEvent): void {

@@ -35,21 +35,21 @@ const repoRoot = path.resolve(process.cwd(), '..', '..')
 const REAL_PLUGIN_ENTRY = path.join(repoRoot, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai', 'client_configurator.gd')
 
 function makeCtx(): RegistryContext {
-  return createRegistryContext(PROTECTED)
+  const ctx = createRegistryContext(PROTECTED)
+  // createRegistryContext 会从 appRoot 上跳两级推导仓库根（vendor/templates 锚定仓库根）；
+  // 测试里显式覆盖为隔离目录，避免依赖真实仓库布局
+  ctx.templatesDir = path.join(PROTECTED, 'templates')
+  ctx.vendorPluginDir = path.join(PROTECTED, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai')
+  return ctx
 }
 
-/** 配套源夹具（ctx.templatesDir/vendorPluginDir 均锚定 PROTECTED，即 ctx.appRoot 下）。 */
-function makeCompanionSource(): void {
-  mkdirSync(path.join(PROTECTED, 'templates', 'empty'), { recursive: true })
-  writeFileSync(path.join(PROTECTED, 'templates', 'empty', 'project.godot'), 'config_version=5\n', 'utf-8')
-  mkdirSync(path.join(PROTECTED, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai'), { recursive: true })
-  writeFileSync(path.join(PROTECTED, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai', 'plugin.cfg'), '[plugin]\n', 'utf-8')
-  // 含合法补丁锚点的插件入口（补丁可成功；godotExe 不存在 → import 阶段 E_GODOT_MISSING）
-  writeFileSync(
-    path.join(PROTECTED, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai', 'client_configurator.gd'),
-    'static func http_port() -> int:\n\tvar override := v4_endpoint_ports_status()\n\treturn 0\n\nstatic func ws_port() -> int:\n\tvar override := v4_endpoint_ports_status()\n\treturn 0\n',
-    'utf-8'
-  )
+/** 配套源夹具（写入 ctx 的 templates/vendor 隔离目录，含合法补丁锚点）。 */
+function makeCompanionSource(ctx: RegistryContext): void {
+  mkdirSync(path.join(ctx.templatesDir, 'empty'), { recursive: true })
+  writeFileSync(path.join(ctx.templatesDir, 'empty', 'project.godot'), 'config_version=5\n', 'utf-8')
+  mkdirSync(path.join(ctx.vendorPluginDir), { recursive: true })
+  writeFileSync(path.join(ctx.vendorPluginDir, 'plugin.cfg'), '[plugin]\n', 'utf-8')
+  writeFileSync(path.join(ctx.vendorPluginDir, 'client_configurator.gd'), readFileSync(REAL_PLUGIN_ENTRY, 'utf-8'), 'utf-8')
 }
 
 function makeFixtureProject(name: string, opts?: { withPlugin?: boolean; withPatch?: boolean }): string {
@@ -120,8 +120,9 @@ describe('project.json（元数据事实源）', () => {
   })
 
   it('登记含插件项目：缺端口补丁时（injectPlugin=false 亦）补写（多项目并行前提）', async () => {
-    makeCompanionSource()
     const ctx = makeCtx()
+    mkdirSync(ctx.vendorPluginDir, { recursive: true })
+    writeFileSync(path.join(ctx.vendorPluginDir, 'plugin.cfg'), '[plugin]\n', 'utf-8')
     const dir = makeFixtureProject('reg-plugin', { withPlugin: true })
     const pre = precheckRegisterDir(ctx, dir)
     expect(pre.hasPlugin).toBe(true)
@@ -163,8 +164,8 @@ describe('createProjectFromTemplate（失败路径，真实 godot 链路不进�
   })
 
   it('目标目录已存在且非空 → E_PROJECT_EXISTS；保护区越界 → E_PATH_ESCAPED', async () => {
-    makeCompanionSource()
     const ctx = makeCtx()
+    makeCompanionSource(ctx)
 
     const nonEmpty = path.join(root, 'non-empty-target')
     mkdirSync(nonEmpty, { recursive: true })
@@ -179,8 +180,8 @@ describe('createProjectFromTemplate（失败路径，真实 godot 链路不进�
   })
 
   it('创建失败（godot 缺失 → import 失败）不入库：project.json 不产出', async () => {
-    makeCompanionSource()
     const ctx = makeCtx()
+    makeCompanionSource(ctx)
     const target = path.join(root, 'failed-target')
     mkdirSync(target, { recursive: true })
     // 补丁夹具含合法锚点（补丁成功）→ godotExe 不存在 → spawn 失败 → E_GODOT_MISSING，

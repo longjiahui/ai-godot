@@ -64,11 +64,14 @@ export interface RegistryContext {
 }
 
 export function createRegistryContext(appRoot: string): RegistryContext {
+  // dev 模式 appRoot = apps/shell（package.json 所在）；vendor/templates 锚定仓库根（上跳两级，
+  // 与 gateway sidecar 入口/godot exe 的推导一致）。打包形态落地时需同步调整。
+  const repoRoot = path.resolve(appRoot, '..', '..')
   return {
     appRoot,
     godotExe: resolveGodotPaths(appRoot).exe,
-    vendorPluginDir: path.join(appRoot, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai'),
-    templatesDir: path.join(appRoot, 'templates')
+    vendorPluginDir: path.join(repoRoot, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai'),
+    templatesDir: path.join(repoRoot, 'templates')
   }
 }
 
