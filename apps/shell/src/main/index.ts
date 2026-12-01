@@ -78,6 +78,9 @@ const cdpPort = process.env.ANFOGAME_CDP_PORT || ''
 if (cdpPort !== '') app.commandLine.appendSwitch('remote-debugging-port', cdpPort)
 
 app.whenReady().then(() => {
+  // 启动首窗 = manager 页（项目发现/CRUD/启动；配套随 workspace 窗才加载）
+  createWindow('launcher')
+
   const appRoot = app.getAppPath()
   registryCtx = createRegistryContext(appRoot)
 
