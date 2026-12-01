@@ -1,5 +1,3 @@
-import type { Project } from '@/composables/useProjects'
-
 /** 文件树节点（原型 mock；真实实现 = gateway fs 面在路径监禁内读取）。 */
 export interface FileNode {
   name: string
@@ -13,8 +11,11 @@ function n(name: string, path: string, children?: FileNode[]): FileNode {
   return children === undefined ? { name, path, type: 'file' } : { name, path, type: 'dir', children }
 }
 
-/** 原型 mock：Godot 项目典型结构；随项目名生成，真实实现时由 fs 面顶替。 */
-export function buildMockTree(_project: Project): FileNode[] {
+/**
+ * 原型 mock：Godot 项目典型结构；随项目名生成，真实实现时由 fs 面顶替。
+ * 入参取结构化最小面（项目名），与全局选中项目实体（ProjectInfo）解耦。
+ */
+export function buildMockTree(project: { name: string }): FileNode[] {
   return [
     n('project.godot', 'project.godot'),
     n('icon.svg', 'icon.svg'),

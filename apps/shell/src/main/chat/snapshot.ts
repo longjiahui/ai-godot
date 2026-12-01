@@ -2,7 +2,7 @@
  * agent 快照 → renderer 消息投影（纯函数，零 electron 依赖，vitest 锁定）。
  * 消息历史 SSOT = gateway SQLite 的 AgentMessage 快照；UI 恢复从它派生，
  * 与事件投影（applyChatEvent）产出同一目标模型（ChatMessage）。
- * v1 覆盖面与事件投影一致：text + tool-call（并入 tool-result）；reasoning/image/file/media 忽略。
+ * 覆盖面与事件投影一致：text + reasoning + tool-call（并入 tool-result）；image/file/media 忽略。
  */
 
 import type { AgentMessage } from '@cline/agents'
@@ -53,6 +53,11 @@ export function projectSnapshotMessages(messages: readonly AgentMessage[]): Chat
         const last = parts[parts.length - 1]
         if (last !== undefined && last.type === 'text') last.text += p.text
         else parts.push({ type: 'text', text: p.text })
+      } else if (p.type === 'reasoning') {
+        if (p.text === '') continue
+        const last = parts[parts.length - 1]
+        if (last !== undefined && last.type === 'reasoning') last.text += p.text
+        else parts.push({ type: 'reasoning', text: p.text })
       } else if (p.type === 'tool-call') {
         const result = results.get(p.toolCallId)
         const part: ChatToolCallPart = {
@@ -66,7 +71,7 @@ export function projectSnapshotMessages(messages: readonly AgentMessage[]): Chat
         }
         parts.push(part)
       }
-      // reasoning / image / file / media / tool-result：v1 忽略（result 已并入 tool-call 展示）
+      // image / file / media / tool-result：不投影（result 已并入 tool-call 展示）
     }
     if (parts.length > 0) out.push({ id: m.id, role: m.role, parts })
   }

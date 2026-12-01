@@ -1,15 +1,16 @@
 /**
  * ChatService：壳内 chat agent 的主进程编排（M3）。
  *
- * - agent 模式：Cline SDK 轻量 Agent（providerId=openai-compatible + MiniMax CN baseUrl 显式指定），
- *   工具面 = gateway 聚合工具（经 GatewayClient HTTP 出站，结构化错误回传模型）。
- *   配置惰性构造（首次 send 时），缺任一 env 抛 E_CHAT_NOT_CONFIGURED（fail-fast，不阻塞壳其余功能）。
+ * - agent 模式：Cline SDK 轻量 Agent（providerId=openai-compatible + MiniMax CN 端点与模型写死），
+ *   工具面 = gateway 聚合工具（经 GatewayClient HTTP 出站，结构化错误回传模型）；
+ *   editor_start/test_run 的 projectId 由 executor 按当前会话绑定项目注入（模型无需感知项目 id）。
+ *   配置惰性构造（首次 send 时），缺 ANFOGAME_CHAT_API_KEY 抛 E_CHAT_NOT_CONFIGURED（fail-fast，不阻塞壳其余功能）。
  *   gateway sidecar 同样惰性 ensure（复用已有实例或 spawn，见 gateway/manager.ts）。
  * - mock 模式：显式 ANFOGAME_CHAT_MODE=mock 进入（P0 冒烟专用，合成 ChatEvent 流验证 IPC 全链），
  *   绝不作为配置缺失时的静默兜底；thread API 走内存假会话（不触碰 gateway）。
  * - run 单飞：running 时 send 与 thread 写操作拒绝 E_CHAT_RUNNING；一切 run 有终态。
- * - 会话持久化：SSOT = gateway SQLite（AgentRuntimeStateSnapshot 全量 JSON，run 终态整体覆盖，
- *   自收敛）；agent.restore() 从快照播种，渲染投影由 snapshot.ts 从快照派生（与事件投影同一目标模型）。
+ * - 会话恒项目绑定（创建时必传 projectId）；持久化 SSOT = gateway SQLite（AgentRuntimeStateSnapshot
+ *   全量 JSON，run 终态整体覆盖，自收敛）；agent.restore() 从快照播种，渲染投影由 snapshot.ts 派生。
  */
 
 import { Agent, createTool, type AgentTool } from '@cline/sdk'
@@ -17,14 +18,18 @@ import type { AgentMessage } from '@cline/agents'
 import type { ChatThreadMetaDto } from '@anfogame/gateway/api'
 import { ServiceError } from '../errors'
 import { logger } from '../logger'
-import type { ChatEvent, ChatRunStatus, ChatThreadMeta, ChatThreadPayload } from '../../shared/ipc'
+import type { ChatEvent, ChatRunStatus, ChatThreadMeta, ChatThreadPayload, ProjectedChatEvent } from '../../shared/ipc'
 import { projectAgentEvent, mapRunStatus } from './events'
-import { buildGatewayTools } from './gateway-tools'
+import { buildGatewayTools, withProjectScope } from './gateway-tools'
 import { extractSnapshotMessages, projectSnapshotMessages } from './snapshot'
 import type { GatewayClient } from '../gateway/client'
 import type { GatewayManager } from '../gateway/manager'
 
 export type ChatMode = 'mock' | 'agent'
+
+/** MiniMax M3 接入（写死，先跑通；多模型抽象后续按需再加）。CN 端点 OpenAI 兼容面。 */
+const MINIMAX_BASE_URL = 'https://api.minimax.cn/v1'
+const MINIMAX_MODEL = 'MiniMax-M3'
 
 /** 环境变量读取：`env || default`（空串视为未设置）。 */
 function envOr(name: string, fallback: string): string {
@@ -220,8 +225,14 @@ export class ChatService {
 
   /* ----------------------------- mock 模式 ----------------------------- */
 
-  private emit(ev: ChatEvent): void {
-    this.onEvent(ev)
+  /** 当前会话 id（threadId 附加单点）；mock/未建会话回落 mock-thread。 */
+  private currentThreadId(): string {
+    return this.thread?.meta.id ?? MOCK_THREAD_ID
+  }
+
+  /** 事件出口（threadId 附加单点）：renderer 按 threadId 分流舞台与侧栏运行态。 */
+  private emit(ev: ProjectedChatEvent): void {
+    this.onEvent({ ...ev, threadId: this.currentThreadId() } as ChatEvent)
   }
 
   private stopMockTimer(): void {
@@ -275,33 +286,35 @@ export class ChatService {
   /* ----------------------------- agent 模式 ----------------------------- */
 
   /**
-   * 惰性构造 Agent：缺配置抛 E_CHAT_NOT_CONFIGURED（业务错误 → renderer 结构化提示），
-   * 不在壳启动期阻塞非 chat 功能。工具面 = gateway 聚合工具；session 归属按调用时的
-   * 当前会话解析（构造时不绑定——会话可切换）。
+   * 惰性构造 Agent：缺 API key 抛 E_CHAT_NOT_CONFIGURED（业务错误 → renderer 结构化提示），
+   * 不在壳启动期阻塞非 chat 功能。工具面 = gateway 聚合工具；session 归属与 projectId 注入
+   * 按调用时的当前会话解析（构造时不绑定——会话可切换）。
    */
   private ensureAgent(client: GatewayClient): Agent {
     if (this.agent !== null) return this.agent
-    const baseUrl = envOr('ANFOGAME_CHAT_BASE_URL', '')
-    const model = envOr('ANFOGAME_CHAT_MODEL', '')
     const apiKey = envOr('ANFOGAME_CHAT_API_KEY', '')
-    if (baseUrl === '' || model === '' || apiKey === '') {
+    if (apiKey === '') {
       throw new ServiceError(
         'E_CHAT_NOT_CONFIGURED',
-        'chat 未配置：需要 ANFOGAME_CHAT_BASE_URL / ANFOGAME_CHAT_MODEL / ANFOGAME_CHAT_API_KEY（MiniMax CN OpenAI 兼容端点）'
+        `chat 未配置：需要 ANFOGAME_CHAT_API_KEY（模型 ${MINIMAX_MODEL} @ ${MINIMAX_BASE_URL}，写死）`
       )
     }
     const created = new Agent({
       providerId: 'openai-compatible',
-      modelId: model,
+      modelId: MINIMAX_MODEL,
       apiKey,
-      baseUrl,
-      tools: buildGatewayTools((name, args) => client.callTool(name, args, this.thread?.sessionId ?? null)),
+      baseUrl: MINIMAX_BASE_URL,
+      tools: buildGatewayTools(async (name, args) => {
+        // projectId 注入单点：会话绑定项目回填 editor_start/test_run（agent 面已剥掉该入参）
+        const scoped = withProjectScope(name, args, this.thread?.meta.projectId ?? null)
+        return client.callTool(name, scoped, this.thread?.sessionId ?? null)
+      }),
       systemPrompt: [
-        '你是 anfogame 壳内的游戏生成 agent。通过提供的工具操作 gateway 聚合工具面：',
-        '- project_list 先查看现有项目；project_create 从 minimal-2d 模板创建新项目（目标为 Windows 路径）；',
-        '- editor_start / editor_call 驱动 headless 编辑器（godot-ai ops，契约见上游 TOOLS.md）；',
-        '- test_run 在项目上自证测试通过（passed>0 且 failed=0）。',
-        '生成游戏时分阶段产出：可运行 → 可玩 → 测试通过；路径操作严格限定在项目目录内。',
+        '你是 anfogame 壳内的游戏生成 agent，在「当前会话绑定的项目」上工作（工具调用已自动指向该项目，无需提供项目 id）。',
+        '工具面：',
+        '- editor_start 启动该项目 headless 编辑器（godot-ai ops 后端）；editor_call 发插件命令（snake_case，契约见上游 docs/TOOLS.md：create_script/patch_script/write_file/create_scene/save_scene/ensure_action/bind_event/set_project_setting/run_project/stop_project/run_tests 等）；editor_status 查看护态；editor_stop 停止。',
+        '- test_run 在该项目上自证测试通过（passed>0 且 failed=0；判定含退出码与 TESTS 摘要行）。',
+        '生成游戏时分阶段产出：可运行 → 可玩 → 测试通过；路径操作严格限定在项目目录内（项目内文件一律 res:// 相径）。',
         '当前会话的全部工具调用会记账到 gateway 审计（session 归属当前 chat 会话）。'
       ].join('\n')
     })
@@ -309,7 +322,7 @@ export class ChatService {
       // SDK abort() 在其 abortController 创建前是静默 no-op（0.2.2 实测：execute 异步初始化窗口）。
       // run-started 等事件必在 controller 创建后发出——此处补刀保证 send 早期的 abort 落地（幂等）。
       if (this.abortRequested) this.agent?.abort('user-cancelled')
-      let projected: ChatEvent | null
+      let projected: ProjectedChatEvent | null
       try {
         projected = projectAgentEvent(ev)
       } catch (e) {

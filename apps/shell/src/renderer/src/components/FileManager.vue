@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 文件管理器（原型）：左 = 选中会话所属项目的文件树（mock，切换项目即重建）；
- * 右 = 预览 Stage（暂未集成，占位）。后续在此面板集成更多功能。
+ * 文件管理器（原型，当前未挂载——第三列由 GamePreview 占位；保留待接真实 fs 面）：
+ * 左 = 全局选中项目的文件树（mock，切换项目即重建）；右 = 预览 Stage（暂未集成，占位）。
  */
 import { computed, ref } from 'vue'
 import { useProjects } from '@/composables/useProjects'
@@ -9,7 +9,7 @@ import { buildMockTree, countFiles } from '@/composables/useFileManager'
 import FileTreeItem from '@/components/file-manager/FileTreeItem.vue'
 import type { FileNode } from '@/composables/useFileManager'
 
-const { selectedSession, selectedProject } = useProjects()
+const { selectedProject } = useProjects()
 
 const tree = computed(() => (selectedProject.value ? buildMockTree(selectedProject.value) : []))
 const fileCount = computed(() => countFiles(tree.value))
@@ -23,14 +23,14 @@ function onSelect(node: FileNode): void {
 
 <template>
   <aside class="flex w-[400px] flex-none border-l border-border bg-card/40">
-    <!-- 左：文件树 -->
+    <!-- 左：文件树（跟随全局选中项目） -->
     <div class="flex min-h-0 w-56 flex-none flex-col">
       <div class="p-3 text-[11px] font-medium text-muted-foreground">
         文件 · {{ selectedProject?.name ?? '—' }} · {{ fileCount }}
       </div>
       <div
-        v-if="selectedSession"
-        :key="selectedProject?.id"
+        v-if="selectedProject"
+        :key="selectedProject.id"
         class="min-h-0 flex-1 overflow-y-auto pb-1"
       >
         <FileTreeItem
@@ -43,7 +43,7 @@ function onSelect(node: FileNode): void {
         />
       </div>
       <div v-else class="flex-1 px-3 py-8 text-[11px] leading-relaxed text-muted-foreground">
-        选择会话后显示项目文件
+        选择项目后显示项目文件
       </div>
     </div>
 

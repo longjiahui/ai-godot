@@ -73,12 +73,27 @@ describe('projectSnapshotMessages（投影）', () => {
     expect(out[0]!.parts[0]).toMatchObject({ running: false, isError: true })
   })
 
-  it('reasoning / 空文本 / tool 角色忽略；全忽略消息不产出', () => {
+  it('reasoning 投影为思考 part；空文本 / tool 角色忽略；全忽略消息不产出', () => {
     const out = projectSnapshotMessages([
       msg('assistant', [{ type: 'reasoning', text: 'thinking...' }, { type: 'text', text: '' }]),
       msg('tool', [{ type: 'text', text: 'host injected' }])
     ])
-    expect(out).toHaveLength(0)
+    // reasoning 已纳入投影（思考段渲染）；空文本与 tool 角色仍忽略
+    expect(out).toHaveLength(1)
+    expect(out[0]!.parts).toEqual([{ type: 'reasoning', text: 'thinking...' }])
+  })
+
+  it('reasoning 相邻累积；与 text 交错保持顺序', () => {
+    const out = projectSnapshotMessages([
+      msg('assistant', [
+        { type: 'reasoning', text: 'a' },
+        { type: 'reasoning', text: 'b' },
+        { type: 'text', text: '正文' },
+        { type: 'reasoning', text: '复盘' }
+      ])
+    ])
+    expect(out[0]!.parts.map((p) => p.type)).toEqual(['reasoning', 'text', 'reasoning'])
+    expect(out[0]!.parts[0]).toEqual({ type: 'reasoning', text: 'ab' })
   })
 
   it('完整往返：快照投影与空快照', () => {

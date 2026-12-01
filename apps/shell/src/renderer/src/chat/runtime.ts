@@ -21,6 +21,7 @@ export function convertChatMessage(m: ChatMessage): ThreadMessageLike {
     role: m.role,
     content: m.parts.map((p) => {
       if (p.type === 'text') return { type: 'text' as const, text: p.text }
+      if (p.type === 'reasoning') return { type: 'reasoning' as const, text: p.text }
       const tool = p as ChatToolCallPart
       return {
         type: 'tool-call' as const,

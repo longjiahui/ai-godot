@@ -140,17 +140,34 @@ export type ChatRunStatus = 'completed' | 'aborted' | 'error'
 
 /**
  * chat 事件流（main → renderer）：Cline SDK 事件经 main 投影后的 IPC 子集。
- * v1 覆盖 text delta + tool-call 两类 + run 终态（vue.md §3）。
- * renderer 的折叠状态机（applyChatEvent）以本类型为唯一输入。
+ * 每个事件恒带 threadId（run 归属会话；renderer 按 threadId 分流：舞台只消费当前会话事件，
+ * 侧栏运行指示消费 run-started/run-finished）。覆盖 text/reasoning delta + tool-call 两类 + run 终态。
  */
 export type ChatEvent =
-  | { type: 'run-started' }
-  | { type: 'text-delta'; text: string }
-  | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }
-  | { type: 'tool-result'; toolCallId: string; output: unknown; isError: boolean }
-  | { type: 'run-finished'; status: ChatRunStatus; outputText: string; errorMessage: string | null }
+  | { type: 'run-started'; threadId: string }
+  | { type: 'reasoning-delta'; threadId: string; text: string }
+  | { type: 'text-delta'; threadId: string; text: string }
+  | { type: 'tool-call'; threadId: string; toolCallId: string; toolName: string; input: unknown }
+  | { type: 'tool-result'; threadId: string; toolCallId: string; output: unknown; isError: boolean }
+  | {
+      type: 'run-finished'
+      threadId: string
+      status: ChatRunStatus
+      outputText: string
+      errorMessage: string | null
+    }
 
-/** chat 消息 part：文本或工具调用（自有消息模型，UI 库仅作渲染器）。 */
+/** threadId 附加前的投影载荷：chat/events.ts 纯函数的返回面（threadId 由 ChatService emit 单点附加）。 */
+export type DistributedOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+export type ProjectedChatEvent = DistributedOmit<ChatEvent, 'threadId'>
+
+/** chat 消息 part：文本 / 思考（reasoning）/ 工具调用（自有消息模型，UI 库仅作渲染器）。 */
+export interface ChatReasoningPart {
+  type: 'reasoning'
+  /** 流式累积的思考文本 */
+  text: string
+}
+
 export interface ChatToolCallPart {
   type: 'tool-call'
   toolCallId: string
@@ -164,7 +181,7 @@ export interface ChatToolCallPart {
   running: boolean
 }
 
-export type ChatMessagePart = { type: 'text'; text: string } | ChatToolCallPart
+export type ChatMessagePart = { type: 'text'; text: string } | ChatReasoningPart | ChatToolCallPart
 
 /** chat 消息（renderer 自有 store 的行模型）。 */
 export interface ChatMessage {

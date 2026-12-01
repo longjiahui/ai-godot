@@ -21,5 +21,6 @@ declare module "virtual:dialogs" {
 	export const dialogs: {
 		ConfirmDialog: (...args: _A<typeof import("./dialogs/ConfirmDialog.vue")["default"]>) => _H<typeof import("./dialogs/ConfirmDialog.vue")["default"]>;
 		EditOrCreateProjectDialog: (...args: _A<typeof import("./dialogs/EditOrCreateProjectDialog.vue")["default"]>) => _H<typeof import("./dialogs/EditOrCreateProjectDialog.vue")["default"]>;
+		ProjectSelectDialog: (...args: _A<typeof import("./dialogs/ProjectSelectDialog.vue")["default"]>) => _H<typeof import("./dialogs/ProjectSelectDialog.vue")["default"]>;
 	};
 }

@@ -5,7 +5,7 @@
  */
 
 import type { AgentRuntimeEvent, AgentMessage } from '@cline/agents'
-import type { ChatEvent, ChatRunStatus } from '../../shared/ipc'
+import type { ProjectedChatEvent, ChatRunStatus } from '../../shared/ipc'
 
 /**
  * run 终态映射。SDK AgentRunResult.status 类型域 = Exclude<AgentRunStatus,'idle'|'running'>
@@ -35,14 +35,16 @@ function extractToolOutput(message: AgentMessage, toolCallId: string): { output:
 }
 
 /**
- * 单个 SDK 事件 → 0..1 个 ChatEvent；null = 无需发送。
+ * 单个 SDK 事件 → 0..1 个投影载荷（threadId 由 ChatService emit 单点附加）；null = 无需发送。
  * run 终态（run-finished / run-failed）不投影：终态唯一来源是 ChatService 中 agent.run()
  * 的返回值与异常路径（单源，杜绝双发——0.2.2 实测 SDK 在 run 结束时既发事件又 resolve promise）。
  */
-export function projectAgentEvent(ev: AgentRuntimeEvent): ChatEvent | null {
+export function projectAgentEvent(ev: AgentRuntimeEvent): ProjectedChatEvent | null {
   switch (ev.type) {
     case 'run-started':
       return { type: 'run-started' }
+    case 'assistant-reasoning-delta':
+      return { type: 'reasoning-delta', text: ev.text }
     case 'assistant-text-delta':
       return { type: 'text-delta', text: ev.text }
     case 'tool-started':
@@ -59,8 +61,8 @@ export function projectAgentEvent(ev: AgentRuntimeEvent): ChatEvent | null {
       return { type: 'tool-result', toolCallId: ev.toolCall.toolCallId, output: found.output, isError: found.isError }
     }
     default:
-      // message-added / turn-started / turn-finished / assistant-reasoning-delta /
-      // tool-updated / usage-updated / run-finished / run-failed：v1 不消费（终态单源见函数头注释）。
+      // message-added / turn-started / turn-finished / tool-updated / usage-updated /
+      // run-finished / run-failed：不消费（终态单源见函数头注释）。
       return null
   }
 }

@@ -26,6 +26,13 @@ describe('projectAgentEvent', () => {
     })
   })
 
+  it('assistant-reasoning-delta → reasoning-delta（思考流投影）', () => {
+    expect(projectAgentEvent(ev({ type: 'assistant-reasoning-delta', text: '推理片段', iteration: 1 }))).toEqual({
+      type: 'reasoning-delta',
+      text: '推理片段'
+    })
+  })
+
   it('tool-started → tool-call（id/名称/入参）', () => {
     expect(
       projectAgentEvent(ev({ type: 'tool-started', iteration: 1, toolCall: { type: 'tool-call', toolCallId: 'c1', toolName: 'echo', input: { text: 'x' } } }))
@@ -60,8 +67,8 @@ describe('projectAgentEvent', () => {
     expect(projectAgentEvent(ev({ type: 'run-finished', result: { status: 'mystery-state', outputText: '' } }))).toBeNull()
   })
 
-  it('v1 不消费的事件 → null（不发送）', () => {
-    for (const type of ['message-added', 'turn-started', 'turn-finished', 'assistant-reasoning-delta', 'tool-updated', 'usage-updated']) {
+  it('不消费的事件 → null（不发送）', () => {
+    for (const type of ['message-added', 'turn-started', 'turn-finished', 'tool-updated', 'usage-updated']) {
       expect(projectAgentEvent(ev({ type }))).toBeNull()
     }
   })

@@ -55,6 +55,14 @@ export function applyChatEvent(state: ChatProjection, ev: ChatEvent): void {
       state.messages.push(msg)
       return
     }
+    case 'reasoning-delta': {
+      const msg = requireCurrentAssistant(state, 'reasoning-delta')
+      const last = msg.parts[msg.parts.length - 1]
+      // 思考可分段出现（M3 工具调用前后各一段）：尾随 reasoning part 累积，否则新开一段
+      if (last !== undefined && last.type === 'reasoning') last.text += ev.text
+      else msg.parts.push({ type: 'reasoning', text: ev.text })
+      return
+    }
     case 'text-delta': {
       const msg = requireCurrentAssistant(state, 'text-delta')
       const last = msg.parts[msg.parts.length - 1]
