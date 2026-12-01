@@ -11,6 +11,11 @@ import { IPC, err, ok, isChatSendPayload, type Envelope, type StageRect } from '
 let embedder: EmbedController | null = null
 let chat: ChatService | null = null
 
+// 活体验证/调试通道：显式 env 才开启 CDP（app ready 前 appendSwitch；默认关闭，产品行为不变）。
+// 45 实测：命令行 --remote-debugging-port 开关不生效，必须走 appendSwitch。
+const cdpPort = process.env.ANFOGAME_CDP_PORT || ''
+if (cdpPort !== '') app.commandLine.appendSwitch('remote-debugging-port', cdpPort)
+
 /**
  * IPC invoke 统一包装：业务错误（ServiceError）映射为响应信封，
  * 非业务错误原样 rethrow 交运行时序列化回 renderer（fail-fast，不吞栈）。
@@ -53,7 +58,12 @@ app.whenReady().then(() => {
     if (!win.isDestroyed()) win.webContents.send(IPC.chatEvents, ev)
   })
 
-  handle(IPC.embed, () => embedder?.embed())
+  // 自动化/无人值守模式：显式 env 关闭自动收编（chat 活体验证与 M0 收编链路解耦）
+  const autoEmbed = (process.env.ANFOGAME_AUTO_EMBED || '1') !== '0'
+  handle(IPC.embed, () => {
+    if (!autoEmbed) throw new ServiceError('E_EMBED_DISABLED', '自动收编已禁用（ANFOGAME_AUTO_EMBED=0）')
+    return embedder?.embed()
+  })
   handle(IPC.release, () => {
     embedder?.release()
     return null

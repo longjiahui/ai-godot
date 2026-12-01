@@ -89,7 +89,7 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 - `scripts/verify-embed.ps1`：Win32 结构断言与窗口级截图辅助（PrintWindow 对 GL/Vulkan 交换链窗口截不到内容，勿以其黑屏判断渲染故障）。
 - gateway 与上游插件的 HMAC 证明已与 vendored Python 实现做跨运行时对照（同输入逐字节一致）；M1 端到端验收 = project_create → test_run 8/8 → editor_start 真实握手就绪 → get_editor_state/run_tests → /audit 可查 → editor_stop 按 PID 干净终止 → MCP stdio initialize/tools/list/tools/call → EOF 显式关停。
 - M2 端到端（全程经 MCP stdio，全程不经壳）：project_create → 项目 git init 模板基线 → 两轮迭代（editor_call：create_script/patch_script/write_file 落盘脚本与场景、ensure_action/bind_event 落输入、set_project_setting 落项目设置）→ 每轮 test_run 自证 → 项目内 git 提交；终验 = run_project liveness（helper_live）+ input_sequence 真实输入注入驱动位移 + game_eval 活体断言（场景状态读取 / 失败触发 GAME OVER / reset 复位）→ stop_project/editor_stop 干净收尾。test_run 23/23；审计 62 调用含失败历史；无孤儿进程。外部 agent 驱动辅助 = `scripts/mcp-drive.mjs`（JSONL 批调用，单项失败不中断）。
-- M3 P0 冒烟（2026-12-01）：SDK bundle 进 CJS main ✓；renderer build + vue-tsc 免 React ✓；drift 契约测试 ✓；投影/折叠纯函数测试 ✓；P0-2 provider 层真实请求（`scripts/chat-smoke.ts`，bun headless 跑生产 ChatService）：MiniMax CN（openai-compatible）echo 工具调用 + 流式文本 + abort→aborted 全通过（付费收敛为两个短请求）；IPC→renderer 渲染链活体验证走 `ANFOGAME_CHAT_MODE=mock pnpm dev` 人工冒烟。
+- M3 P0 冒烟（2026-12-01）：SDK bundle 进 CJS main ✓；renderer build + vue-tsc 免 React ✓；drift 契约测试 ✓；投影/折叠纯函数测试 ✓；P0-2 provider 层真实请求（`scripts/chat-smoke.ts`，bun headless 跑生产 ChatService）：MiniMax CN（openai-compatible）echo 工具调用 + 流式文本 + abort→aborted 全通过（付费收敛为两个短请求）；**mock 活体验证**（`scripts/chat-mock-smoke.mjs`，CDP 驱动真实 Electron renderer + `ANFOGAME_AUTO_EMBED=0`）：composer 真实路径发送、user 消息渲染、流式文本增长、echo 工具卡完成态、停止按钮 abort 收敛——7/7 通过。
 - 测试不产生任何真实费用请求；Godot/demo 均为本地免费资源。
 
 ## 6. 环境变量
@@ -125,6 +125,8 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 | `ANFOGAME_CHAT_BASE_URL` | （未设） | OpenAI 兼容端点（MiniMax CN）；agent 模式必填 |
 | `ANFOGAME_CHAT_MODEL` | （未设） | 模型 id；agent 模式必填 |
 | `ANFOGAME_CHAT_API_KEY` | （未设） | API key；agent 模式必填（仅主进程持有，不进 renderer） |
+| `ANFOGAME_CDP_PORT` | （未设） | 显式设置时开启 CDP 调试端口（活体验证/自动化），默认关闭 |
+| `ANFOGAME_AUTO_EMBED` | `1` | `0` = 禁用启动时自动收编（自动化/无人值守模式） |
 
 三项 chat 配置任一缺失：不在壳启动期阻塞，首次 `chat:send` 时抛 `E_CHAT_NOT_CONFIGURED` 业务错误由 renderer 结构化展示。
 
@@ -186,7 +188,9 @@ renderer：自有 reactive store（ChatProjection）
 - **契约 SSOT 双锚点**：工具参数 schema 的唯一来源是 gateway `src/tools/schemas.ts`（零运行时依赖，exports `./schema`）；registry 注册与壳侧 `buildGatewayTools`（chat/gateway-tools.ts）的 createTool 定义都从它派生，本地零复制。drift 由壳侧契约测试锁定（schema 逐键比较；SDK 固定剥离 `$schema` 元数据键，其余含 `additionalProperties:false` 原样保留）。工具 description 同样从 schemas.ts 的 `TOOL_DESCRIPTIONS` 派生。
 - **SDK 类型入口**：`AgentRuntimeEvent` / `AgentMessage` 从 `@cline/agents`（SDK 的实际类型源）导入，`@cline/sdk` 主入口不 re-export 这两个类型。
 - **zod 版本对齐**：createTool 的 zod 重载绑定 SDK 内部 zod@3 类型，壳用 JSON Schema 重载（`z.toJSONSchema`，壳与 gateway 同为 zod@4 同一实例）；运行时校验仍由 gateway zod `.strict()` 面承担。
-- **SDK bundle**：`@cline/sdk` ESM-only，main 段 `externalizeDepsPlugin({ exclude: ['@cline/sdk'] })` bundle 进 CJS 产物（P0 实测通过）；optional peer `posthog-node` 以 fail-fast stub alias 顶替（遥测显式关闭，stub 被构造即抛错）。
+- **SDK bundle**：`@cline/sdk` 与 `@cline/agents`（后者在壳 dependencies 且 ESM-only 无 main 导出）都必须 bundle 进 CJS main——`externalizeDepsPlugin({ exclude: ['@cline/sdk', '@cline/agents'] })`；只排 sdk 时 agents 被 externalize，运行时 `ERR_PACKAGE_PATH_NOT_EXPORTED`（活体首跑实测）。optional peer `posthog-node` 以 fail-fast stub alias 顶替（遥测显式关闭，stub 被构造即抛错）。
+- **CDP 活体验证通道**：`ANFOGAME_CDP_PORT` 显式设置时 main 以 `app.commandLine.appendSwitch('remote-debugging-port', …)` 开启（45 实测命令行 `--remote-debugging-port` 开关不生效，必须 appendSwitch）；默认关闭，产品行为不变。活体冒烟脚本 = `scripts/chat-mock-smoke.mjs`（CDP 驱动真实 renderer：composer 输入 → 流式断言 → 工具卡 → abort 收敛，7 项断言，生命周期自治按 PID 树杀）。
+- **自动化解耦开关**：`ANFOGAME_AUTO_EMBED=0` 时 embed invoke 抛 `E_EMBED_DISABLED`（跳过 Godot 自动收编）；**已知观察**：mock 事件流与自动收编并发时主进程挂死（Responding False，无人值守环境首跑实测），收编链路单独排查，chat 验证一律带 `ANFOGAME_AUTO_EMBED=0`。
 - **免 React**：renderer 段 `react` alias 到 `@assistant-ui/tap/standalone-shim`（含 compiler-runtime），alias 仅进 renderer 段；产物实测无官方 react 包痕迹。
 - **投影 v1 覆盖面**：`run-started` / `assistant-text-delta` / `tool-started` / `tool-finished` / `run-finished` / `run-failed`；其余 SDK 事件显式忽略（投影为 null 不发送）。`tool-finished` 缺 result part 视为 SDK 协议违约抛错。
 - **终态单源**：`run-finished` / `run-failed` 事件不投影（0.2.2 实测 SDK 在 run 结束时既发事件又 resolve promise，双投影会造成终态双发）；ChatService 的 IPC 终态唯一来源 = `agent.run()` 返回值（`mapRunStatus` 映射，未知终态 fail-fast 抛错）与异常路径。

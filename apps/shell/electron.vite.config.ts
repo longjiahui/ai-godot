@@ -5,8 +5,9 @@ import { resolve } from 'node:path'
 export default defineConfig({
   main: {
     plugins: [
-      // @cline/sdk 为 ESM-only，main 输出 CJS——必须 bundle 进产物，不可 externalize（P0-1 验证项）
-      externalizeDepsPlugin({ exclude: ['@cline/sdk'] })
+      // @cline 系为 ESM-only，main 输出 CJS——必须 bundle 进产物，不可 externalize（P0 实测：
+      // @cline/agents 被 externalize 后运行时 ERR_PACKAGE_PATH_NOT_EXPORTED）
+      externalizeDepsPlugin({ exclude: ['@cline/sdk', '@cline/agents'] })
     ],
     resolve: {
       alias: {
