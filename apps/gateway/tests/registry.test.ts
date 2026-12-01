@@ -1,0 +1,89 @@
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { openDb } from '../src/db/client'
+import { beginSession, createProject, getProject, listProjects, queryCalls, recordCall } from '../src/db/repos'
+import { ToolRegistry } from '../src/tools/registry'
+import { z } from 'zod'
+import { ErrorCode, GatewayError } from '../src/errors'
+
+const dir = mkdtempSync(path.join(tmpdir(), 'anfogame-gw-test-'))
+afterAll(() => {
+  // Windows：WAL 句柄释放有延迟，重试清理；彻底失败不污染测试结果（OS 临时目录兜底）
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch {
+    // ignore
+  }
+})
+
+function freshDb() {
+  return openDb(path.join(dir, `t${Math.random().toString(36).slice(2)}.db`))
+}
+
+describe('项目实体 / session / 审计', () => {
+  it('项目 CRUD + 唯一路径', async () => {
+    const db = freshDb()
+    const p = await createProject(db, { name: 'demo', path: 'C:/prj/demo' })
+    expect(getProject(db, p.id).name).toBe('demo')
+    expect(listProjects(db)).toHaveLength(1)
+    await expect(createProject(db, { name: 'dup', path: 'C:\\prj\\demo' })).rejects.toThrow(GatewayError) // 同路径规范化后唯一
+    db.close()
+  })
+
+  it('审计记账与过滤', async () => {
+    const db = freshDb()
+    const p = await createProject(db, { name: 'demo', path: 'C:/prj/demo2' })
+    const s = beginSession(db, 'mcp-stdio', null)
+    recordCall(db, { sessionId: s.id, tool: 'test_run', argsJson: '{}', resultJson: '{"ok":1}', ok: true, errorCode: null, errorMessage: null, durationMs: 5 })
+    recordCall(db, { sessionId: s.id, tool: 'editor_start', argsJson: '{}', resultJson: null, ok: false, errorCode: 'E_EDITOR_DOWN', errorMessage: 'x', durationMs: 7 })
+    const rows = queryCalls(db, { sessionId: s.id, limit: 10 })
+    expect(rows).toHaveLength(2)
+    expect(queryCalls(db, { projectId: p.id, limit: 10 })).toHaveLength(0) // session 未绑定项目
+    db.close()
+  })
+})
+
+describe('ToolRegistry 审计与错误归一', () => {
+  it('成功与失败都记账，未知工具与 schema 违规返回结构化错误', async () => {
+    const db = freshDb()
+    const reg = new ToolRegistry()
+    reg.register({
+      name: 'echo',
+      description: 'test',
+      inputSchema: z.object({ v: z.string() }),
+      run: async (_ctx, args) => ({ echoed: (args as { v: string }).v })
+    })
+    reg.register({
+      name: 'boom',
+      description: 'test',
+      inputSchema: z.object({}),
+      run: async () => {
+        throw new GatewayError(ErrorCode.EditorDown, '模拟失联')
+      }
+    })
+    const ctx = { cfg: {} as never, db, sessionId: null, source: 'http' as const }
+
+    const okRec = await reg.execute(ctx, 'echo', { v: 'hi' })
+    expect(okRec.ok).toBe(true)
+    expect((okRec.data as { echoed: string }).echoed).toBe('hi')
+
+    const badArgs = await reg.execute(ctx, 'echo', { v: 123 })
+    expect(badArgs.ok).toBe(false)
+    expect(badArgs.errorCode).toBe('E_BAD_REQUEST')
+
+    const unknown = await reg.execute(ctx, 'nope', {})
+    expect(unknown.ok).toBe(false)
+    expect(unknown.errorCode).toBe('E_BAD_REQUEST')
+
+    const boom = await reg.execute(ctx, 'boom', {})
+    expect(boom.ok).toBe(false)
+    expect(boom.errorCode).toBe('E_EDITOR_DOWN')
+
+    const rows = queryCalls(db, { limit: 100 })
+    expect(rows.map((r) => r.tool).sort()).toEqual(['boom', 'echo', 'echo', 'nope'])
+    expect(rows.every((r) => r.ts !== '')).toBe(true)
+    db.close()
+  })
+})

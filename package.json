@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "pnpm --filter @anfogame/shell dev",
     "build": "pnpm --filter @anfogame/shell build",
-    "typecheck": "pnpm --filter @anfogame/shell typecheck",
-    "test": "pnpm --filter @anfogame/shell test",
+    "gateway:dev": "pnpm --filter @anfogame/gateway dev",
+    "gateway:mcp": "pnpm --filter @anfogame/gateway mcp",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
     "verify": "pnpm build && pnpm typecheck && pnpm test"
   },
   "pnpm": {

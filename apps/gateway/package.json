@@ -1,0 +1,23 @@
+{
+  "name": "@anfogame/gateway",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "anfogame gateway：聚合工具面唯一入口（项目实体 / session 记账 / test_run / headless 看护 / godot-ai TS 翻译层）",
+  "scripts": {
+    "dev": "bun run src/index.ts",
+    "mcp": "bun run src/mcp.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "drizzle-orm": "^0.44.0",
+    "hono": "^4.9.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.0"
+  }
+}

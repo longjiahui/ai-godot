@@ -3,23 +3,31 @@
 > 机制与取舍的单一事实来源。只写「仍然为真的机制与取舍」，过程性内容不记录。
 > 纲领与里程碑见 [PLAN.md](../PLAN.md)。
 
-## 1. 仓库布局（M0 现状）
+## 1. 仓库布局
 
 ```
-apps/shell          Electron 壳（electron-vite + Vue 3 + TS，M0 唯一应用）
+apps/shell          Electron 壳（electron-vite + Vue 3 + TS，M0 预览风险门）
   src/main          主进程：窗口、Win32 收编、Godot 进程管理
   src/preload       contextBridge API（契约全部来自 src/shared）
   src/renderer      Vue 界面：占位舞台 + 状态面板
   src/shared/ipc.ts IPC 通道与载荷的唯一契约（三端共享，零运行时依赖）
   tests             vitest 纯函数单测
+apps/gateway        Bun gateway（M1 地基）：聚合工具面唯一入口
+  src/godotai       godot-ai TS 翻译层（capability/握手/WS 会话）
+  src/editor        headless 编辑器看护（fail-fast E_EDITOR_DOWN）
+  src/godot         项目生命周期 / test_run / 受限进程执行
+  src/db            Drizzle schema + repos（projects/sessions/tool_calls，SQLite）
+  src/tools         工具注册表（MCP stdio 与 HTTP 两面共用 SSOT）
+  src/http          Hono 聚合面（工具 + 只读审计 + /godot-ai/status）
+  docs/protocol.md  上游 WS 协议规格（全部 file:line 引用）
+templates/minimal-2d 最小 2D 模板（可运行 + 含测试；gateway test_run 的判定源）
+vendor/godot-ai     vendored 上游（git submodule，tag v4.4.2 锁定；政策见 vendor/VENDORING.md）
 scripts/            仓库辅助脚本（verify-embed.ps1 实机验收）
 tools/              本地工具（gitignore，不入库）
   godot/            stock Godot 二进制（4.7.2-stable，直用未 vendored）
   demos/platformer  官方 godot-demo-projects 2d/platformer
-docs/               本文档与领域文档（clineSDK.md：Cline SDK 集成的选型与机制；assistant-ui/vue.md：chat UI assistant-ui Vue 绑定的选型与机制）
+docs/               本文档与领域文档（clineSDK.md / assistant-ui/vue.md 为 M3 选型）
 ```
-
-M1 将新增 `apps/gateway`；godot-ai vendored（版本锁定 + 哈希校验）也是 M1 事项，M0 用 stock 二进制直跑官方 demo。
 
 ## 2. 壳骨架
 
@@ -76,16 +84,65 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 
 ## 5. 验证
 
-- 静态与单测一条命令：`pnpm verify`（= build + typecheck + test）。纯函数（样式常量表、坐标换算、窗口过滤谓词）有 vitest 单测；FFI 与收编本体靠实机验收。
+- 静态与单测一条命令：`pnpm verify`（= build + 全 workspace typecheck + test）。壳的纯函数（窗口过滤谓词、坐标换算）走 vitest；gateway 的协议纯函数（HMAC 转录、严格 JSON、握手帧守卫、capability、路径监禁、审计）走 bun test。
 - 实机验收（M0 决策门）：壳内实机试玩、键盘鼠标原生直达、任务栏无独立窗。M0 实测结论：画面进壳 ✓、用户可操作 ✓、owned 窗口 + 无 APPWINDOW 程序化断言 ✓。
 - `scripts/verify-embed.ps1`：Win32 结构断言与窗口级截图辅助（PrintWindow 对 GL/Vulkan 交换链窗口截不到内容，勿以其黑屏判断渲染故障）。
+- gateway 与上游插件的 HMAC 证明已与 vendored Python 实现做跨运行时对照（同输入逐字节一致）；M1 端到端验收 = project_create → test_run 8/8 → editor_start 真实握手就绪 → get_editor_state/run_tests → /audit 可查 → editor_stop 按 PID 干净终止 → MCP stdio initialize/tools/list/tools/call → EOF 显式关停。
 - 测试不产生任何真实费用请求；Godot/demo 均为本地免费资源。
 
 ## 6. 环境变量
+
+### 壳
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `ANFOGAME_GODOT_EXE` | `tools/godot/Godot_v4.7.2-stable_win64.exe` | stock Godot 二进制路径 |
 | `ANFOGAME_DEMO_DIR` | `tools/demos/platformer` | demo 项目目录（须含 project.godot） |
-| `ANFOGAME_GODOT_ARGS` | （空） | 附加命令行参数，空格分隔（如渲染器切换 `--rendering-method forward_plus --rendering-driver vulkan`） |
+| `ANFOGAME_GODOT_ARGS` | （空） | 附加命令行参数，空格分隔（如渲染器切换） |
 | `ANFOGAME_LOG_LEVEL` | `info` | 主进程日志等级 debug/info/warn/error |
+
+### gateway
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ANFOGAME_GATEWAY_TOKEN` | （未设） | HTTP 面凭证；**未设 = 全部工具/审计路由 401 fail-closed**（承前代 F2） |
+| `ANFOGAME_GODOTAI_HTTP_PORT` | `8000` | gateway HTTP 面 = 插件发现端口（须与 EditorSetting `godot_ai/http_port` 一致） |
+| `ANFOGAME_GODOTAI_WS_PORT` | `9500` | WS listener 端口（须与 EditorSetting `godot_ai/ws_port` 一致） |
+| `ANFOGAME_GATEWAY_DB` | `%LOCALAPPDATA%\anfogame\gateway.db` | SQLite（projects/sessions/tool_calls） |
+| `ANFOGAME_PROJECTS_ROOT` | `%LOCALAPPDATA%\anfogame\projects` | project_create 缺省目标根 |
+| `ANFOGAME_VENDOR_PLUGIN_DIR` | `vendor/godot-ai/plugin/addons/godot_ai` | project_create 的插件注入源 |
+| `ANFOGAME_TEMPLATES_DIR` | `templates` | 模板根目录 |
+| `ANFOGAME_GODOT_EXE` | 同壳 | Godot 二进制 |
+| `ANFOGAME_LOG_LEVEL` | `info` | gateway 日志等级（stderr JSON lines；stdout 是 MCP 协议通道，日志永不入内） |
+
+## 7. gateway（M1）
+
+### 7.1 拓扑：gateway 接管 Python server 角色（R2 去化 Python 化落地）
+
+上游 v4 拓扑是 **插件 = WS 客户端，server = listener**（`connection.gd:346-352` 硬编码拨出）。gateway 按上游协议原样接管 listener 角色，不重写任何 op：ops 真正执行体仍是 vendored GDScript 插件。完整协议规格（含全部 file:line 证据）见 [apps/gateway/docs/protocol.md](../apps/gateway/docs/protocol.md)，要点：
+
+1. **capability 发布**：gateway 自生成 `{version:1, http, websocket, instance_nonce}`（http=URL-safe 令牌、websocket=64 位小写 hex、两者必异），写 `%LOCALAPPDATA%\godot-ai\capabilities\http-<http_port>.json`（≤1024B、恰四键、无反斜杠——插件侧校验极严，Windows 下目录固定不可 env 覆盖）。
+2. **发现**：插件生命周期读 record → 带 `Authorization: Bearer <http>` 探活 `GET /godot-ai/status`（响应 `ws_port` + `instance_id==instance_nonce`，≤8KiB）→ 版本/端口匹配才拨 WS。
+3. **四步握手**（5s 超时，键集精确 6/12/3）：`auth_hello → auth_challenge → auth_response → handshake_ack`。HMAC-SHA256，key=64 hex 字符串的 **ASCII 字节**（非解码 32 字节），转录=域串+每值 `\n<UTF-8字节数>:<值>`（int 十进制；project_path 按原串不规范化）；server proof 域 `godot-ai-ws-v2/server-proof`，client proof 域 `godot-ai-ws-v2/client-proof`（11 值定序，gateway 重算校验）。版本门=字符串精确相等（gateway `server_version` 恒 `4.4.2` = vendored 插件版本），Godot <4.7 拒连，重复 session_id close 4001。
+4. **命令信封**：`{request_id, command, params?}` → `{request_id, status, data, error?, readiness, error_watermark?}`；deferred 命令回 `_deferred` 哨兵后异步补终帧（pending 表按 request_id 结算/超时作废）；出站参数前置拒绝非有限数（JS stringify 会静默变 null）；入站严格 JSON（手写解析器拒重复键——Bun reviver this 绑定不可靠）。
+5. **就绪判定** = handshake_ack 发送成功且会话 publish；supervisor 再轮询 `get_editor_state` 至 `readiness=ready` 才返回。
+
+### 7.2 headless 看护
+
+- 启动命令：`GODOT_AI_ALLOW_HEADLESS=1 godot --headless --editor --path <project>`（上游唯一 opt-in；版本门 4.7+ 在插件内）。
+- fail-fast：进程意外退出 → 丢弃会话 + 有界重启（5 分钟窗内 3 次，超预算即 E_EDITOR_DOWN 停机）；任何 godot-ai 调用在无就绪会话时抛 `E_EDITOR_DOWN`，不静默降级（R3）。
+- 换项目先停旧实例；一切终止只按 spawn 记录的显式 PID（R6）。
+
+### 7.3 聚合工具面（唯一入口 + 审计）
+
+- 工具注册表是 SSOT：`project_create / project_list / project_info / test_run / editor_start / editor_stop / editor_status / editor_call`。MCP stdio（外部 agent）与 HTTP（壳 M3 预留）两面共用；HTTP 同步暴露 `GET /tools` 目录。
+- `editor_call` 是 godot-ai op 的通用翻译口（snake_case 命令名，契约 SSOT = 上游 `vendor/godot-ai/docs/TOOLS.md`，不复制清单）。op 命名空间 = 插件命令注册表（如 `get_editor_state`/`create_scene`/`save_scene`/`run_project`/`stop_project`/`run_tests`）；headless 下 `editor_screenshot` 类产空图（渲染分离 R4，截图走 M0 的窗口收编实机通道）。
+- 审计=只记录不拦截（PLAN「只读审计」）：每次工具调用（含失败）记 `tool_calls`（入参/结果截断、错误码、时长）；`GET /audit` 只读查询，按 tool/session/project/ok 过滤。session 记账：MCP 连接=一个 session（首个项目操作回填 project_id）；HTTP 经 `x-anfogame-session` 头归属。
+- 鉴权 fail-closed（F2）：无 `ANFOGAME_GATEWAY_TOKEN` = 工具与审计全 401；`/godot-ai/status` 用独立 capability bearer（插件专用），`/health` 免鉴权。
+
+### 7.4 项目实体与模板
+
+- `Project{id,name,path,createdAt,lastOpenedAt}` + `Session{id,projectId,source,agent,起止}` + `tool_calls` 即 PLAN 机制 5/G3 的落库形态（Drizzle/SQLite，WAL）。
+- `project_create`：模板复制 → 注入 vendored 插件（单一字节来源）→ `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才入库（失败留现场不静默清理）。目标路径监禁（R7）：相对锚定 projectsRoot；绝对路径禁入仓库受保护区；目录已存在且非空拒绝。
+- 模板约定（tests/README 同步）：`res://tests/test_runner.gd`（SceneTree 入口）+ `test_suite.gd`（断言套件）；结束行 `TESTS: <p> passed, <f> failed` + 退出码 0/1——`test_run` 双重判定。
+- **两条测试通道语义分明**：gateway `test_run`（自 spawn headless，模板约定，不依赖编辑器存活）与上游 `run_tests`（编辑器进程内，找 `McpTestSuite` 子类，带 300s budget 与缓存警告）。模板走前者；生成项目如采用 McpTestSuite 约定则两条皆可用。
