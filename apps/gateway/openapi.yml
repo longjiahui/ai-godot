@@ -1,0 +1,487 @@
+# anfogame gateway HTTP 面契约（SSOT）
+# 壳（Electron main）经本协议调用 gateway 聚合工具面 / chat 会话面 / 审计面。
+# godot-ai 插件发现面（GET /godot-ai/status）与 WS 拨入面不在本文件——WS 面契约见 asyncapi.yml。
+#
+# 变更纪律：本文件改动必须与再生成产物同一提交（pnpm contract:gen）；
+# drift 由 pnpm contract:check 拦截（verify 一并执行）。
+# 生成物：src/http/generated/schema.d.ts（server 响应类型 + 壳 client 路径/方法/DTO 的唯一类型源）。
+openapi: 3.1.0
+info:
+  title: anfogame gateway HTTP
+  version: 0.3.0
+  description: |
+    统一响应信封（与壳同约定）：{ c: 0, data } 正常；{ c: <错误码>, data: null, message } 业务错误（HTTP 200）。
+    message 仅作展示；排障尾迹由 gateway 侧并入 message（describeError）。鉴权 fail-closed：
+    除 /health 外全部需要 Bearer ANFOGAME_GATEWAY_TOKEN；无凭证或不匹配 401。
+servers:
+  - url: http://127.0.0.1:{port}
+    description: loopback（端口 = 插件发现端口 ANFOGAME_GODOTAI_HTTP_PORT，单实例硬约束）
+    variables:
+      port:
+        default: '8000'
+        enum: ['8000']
+security:
+  - bearerAuth: []
+tags:
+  - name: meta
+  - name: tools
+  - name: chat-threads
+  - name: audit
+paths:
+  /health:
+    get:
+      operationId: health
+      tags: [meta]
+      summary: 存活探活（sidecar 就绪判定用；免鉴权）
+      security: []
+      responses:
+        '200':
+          description: 存活
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkHealth'
+                  - $ref: '#/components/schemas/EnvelopeError'
+
+  /tools:
+    get:
+      operationId: listTools
+      tags: [tools]
+      summary: 工具目录（聚合工具面清单）
+      responses:
+        '200':
+          description: 目录
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkToolListings'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /tools/{name}:
+    post:
+      operationId: callTool
+      tags: [tools]
+      summary: 工具调用（聚合面唯一入口；入参校验由 gateway zod strict 承担，结构化错误经信封回传）
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: 工具名（与 gateway schema SSOT 的 TOOL_NAMES 一致；壳侧 typecheck AssertEqual 锁定）
+          schema:
+            type: string
+            enum:
+              - project_create
+              - project_list
+              - project_info
+              - test_run
+              - editor_start
+              - editor_stop
+              - editor_status
+              - editor_call
+        - name: x-anfogame-session
+          in: header
+          required: false
+          description: 记账归属 session id（须为已存在 session；缺省记为无归属）
+          schema:
+            type: string
+      requestBody:
+        required: false
+        description: 工具入参（原始 JSON；真实校验面 = gateway 各工具 zod schema，非本文件的宽松形状）
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: 工具结果（信封 data = 工具返回 JSON，形状随工具而异）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkUnknown'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /chat-threads:
+    post:
+      operationId: createChatThread
+      tags: [chat-threads]
+      summary: 新建 chat 会话（1:1 begin 一个 gateway session 记账）
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatThreadCreateBody' }
+      responses:
+        '200':
+          description: 会话元数据
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkChatThreadMeta'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      operationId: listChatThreads
+      tags: [chat-threads]
+      summary: 会话列表（updated_at 降序；不含快照）
+      responses:
+        '200':
+          description: 会话元数据列表
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkChatThreadList'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /chat-threads/{id}:
+    get:
+      operationId: getChatThread
+      tags: [chat-threads]
+      summary: 会话详情（含解析后的快照对象）
+      parameters: [{ $ref: '#/components/parameters/ChatThreadId' }]
+      responses:
+        '200':
+          description: 会话详情（未知 id = 200 + E_CHAT_THREAD_NOT_FOUND 信封）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkChatThreadDetail'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      operationId: renameChatThread
+      tags: [chat-threads]
+      summary: 重命名会话
+      parameters: [{ $ref: '#/components/parameters/ChatThreadId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatThreadRenameBody' }
+      responses:
+        '200':
+          description: 会话元数据
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkChatThreadMeta'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      operationId: deleteChatThread
+      tags: [chat-threads]
+      summary: 删除会话（session 行保留——记账历史不随删除丢失）
+      parameters: [{ $ref: '#/components/parameters/ChatThreadId' }]
+      responses:
+        '200':
+          description: data 恒为 null
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkNull'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /chat-threads/{id}/snapshot:
+    put:
+      operationId: saveChatThreadSnapshot
+      tags: [chat-threads]
+      summary: 覆盖式保存全量快照（AgentRuntimeStateSnapshot JSON；每次 run 终态整体覆盖，自收敛）
+      parameters: [{ $ref: '#/components/parameters/ChatThreadId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatThreadSnapshotBody' }
+      responses:
+        '200':
+          description: 会话元数据
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkChatThreadMeta'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /audit:
+    get:
+      operationId: queryAudit
+      tags: [audit]
+      summary: 只读审计查询（不拦截不审批）
+      parameters:
+        - { name: tool, in: query, schema: { type: string } }
+        - { name: session, in: query, schema: { type: string } }
+        - { name: project, in: query, schema: { type: string } }
+        - { name: ok, in: query, description: '字面 true/false', schema: { type: string, enum: ['true', 'false'] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 0, maximum: 500, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: 审计行（ts + id 次级排序，分页稳定）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkAuditRows'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /sessions:
+    get:
+      operationId: listSessions
+      tags: [audit]
+      summary: session 列表（只读）
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 0, maximum: 500, default: 50 } }
+      responses:
+        '200':
+          description: session 行
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkSessionRows'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: ANFOGAME_GATEWAY_TOKEN（fail-closed：未配置或不匹配 401）
+  parameters:
+    ChatThreadId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Unauthorized:
+      description: 鉴权失败（fail-closed）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/EnvelopeError' }
+  schemas:
+    OkHealth:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data:
+          type: object
+          required: [alive]
+          properties:
+            alive: { type: boolean }
+            supervisor: { type: object, additionalProperties: true }
+    OkToolListings:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/ToolListing' }
+    ToolListing:
+      type: object
+      required: [name, description, inputSchema]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        inputSchema: { type: object, additionalProperties: true }
+    OkUnknown:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: true
+    OkNull:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { type: 'null' }
+    OkChatThreadMeta:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { $ref: '#/components/schemas/ChatThreadMeta' }
+    OkChatThreadDetail:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { $ref: '#/components/schemas/ChatThreadDetail' }
+    OkChatThreadList:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { $ref: '#/components/schemas/ChatThreadList' }
+    OkAuditRows:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data:
+          type: object
+          required: [rows, limit, offset]
+          properties:
+            rows:
+              type: array
+              items: { $ref: '#/components/schemas/ToolCallRow' }
+            limit: { type: integer }
+            offset: { type: integer }
+    OkSessionRows:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data:
+          type: object
+          required: [rows]
+          properties:
+            rows:
+              type: array
+              items: { $ref: '#/components/schemas/SessionRow' }
+    EnvelopeError:
+      type: object
+      required: [c, data, message]
+      properties:
+        c:
+          type: string
+          description: gateway 业务错误码（ErrorCode 全集）
+          enum:
+            - E_BAD_REQUEST
+            - E_AUTH_REQUIRED
+            - E_PROJECT_NOT_FOUND
+            - E_CHAT_THREAD_NOT_FOUND
+            - E_PROJECT_EXISTS
+            - E_PROJECT_INVALID
+            - E_PATH_ESCAPED
+            - E_TEMPLATE_MISSING
+            - E_VENDOR_MISSING
+            - E_PORT_OCCUPIED
+            - E_GODOT_MISSING
+            - E_GODOT_SPAWN_FAILED
+            - E_EDITOR_DOWN
+            - E_TEST_FAILED
+            - E_TIMEOUT
+            - E_GODOT_AI
+            - E_INTERNAL
+        data: { type: 'null' }
+        message: { type: string }
+    ChatThreadMeta:
+      type: object
+      required: [id, sessionId, title, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        sessionId: { type: string, description: 1:1 gateway session（记账归属；工具调用经 x-anfogame-session 关联） }
+        title: { type: string }
+        createdAt: { type: string, description: ISO 时间戳 }
+        updatedAt: { type: string, description: ISO 时间戳 }
+    ChatThreadDetail:
+      allOf:
+        - $ref: '#/components/schemas/ChatThreadMeta'
+        - type: object
+          required: [snapshot]
+          properties:
+            snapshot:
+              description: AgentRuntimeStateSnapshot JSON；无快照为 null
+              default: null
+              oneOf:
+                - type: 'null'
+                - type: object
+                  additionalProperties: true
+    ChatThreadList:
+      type: object
+      required: [threads]
+      properties:
+        threads:
+          type: array
+          items: { $ref: '#/components/schemas/ChatThreadMeta' }
+    ChatThreadCreateBody:
+      type: object
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+    ChatThreadRenameBody:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+    ChatThreadSnapshotBody:
+      type: object
+      additionalProperties: false
+      required: [snapshot]
+      properties:
+        snapshot:
+          oneOf:
+            - type: 'null'
+            - true
+    ToolCallRow:
+      type: object
+      required: [id, tool, args_json, ok, duration_ms, ts]
+      properties:
+        id: { type: string }
+        session_id: { type: [string, 'null'] }
+        tool: { type: string }
+        args_json: { type: string, description: 入参 JSON（截断上限 4KB） }
+        result_json: { type: [string, 'null'], description: 结果 JSON（截断上限 8KB）；失败为 null }
+        ok: { type: boolean }
+        error_code: { type: [string, 'null'] }
+        error_message: { type: [string, 'null'] }
+        duration_ms: { type: integer }
+        ts: { type: string }
+    SessionRow:
+      type: object
+      required: [id, source, started_at]
+      properties:
+        id: { type: string }
+        project_id: { type: [string, 'null'] }
+        source: { type: string, enum: [mcp-stdio, http] }
+        agent: { type: [string, 'null'] }
+        started_at: { type: string }
+        ended_at: { type: [string, 'null'] }
+    ProjectInfo:
+      type: object
+      description: 项目实体（gateway ProjectRow 同构；工具 project_list/project_info 返回 data 内形状）
+      required: [id, name, path, createdAt, lastOpenedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        path: { type: string, description: 规范绝对路径（注册表 SSOT） }
+        createdAt: { type: string }
+        lastOpenedAt: { type: string }
+    ProjectCreateResult:
+      type: object
+      required: [project, importMs, smokeMs, filesCopied]
+      properties:
+        project: { $ref: '#/components/schemas/ProjectInfo' }
+        importMs: { type: integer }
+        smokeMs: { type: integer }
+        filesCopied: { type: integer }
+    TestRunResult:
+      type: object
+      required: [passed, failed, exitCode, durationMs, stdoutTail, stderrTail]
+      properties:
+        passed: { type: integer }
+        failed: { type: integer }
+        exitCode: { type: integer }
+        durationMs: { type: integer }
+        stdoutTail: { type: string }
+        stderrTail: { type: string }

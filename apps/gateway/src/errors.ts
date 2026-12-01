@@ -10,6 +10,8 @@ export const ErrorCode = {
   AuthRequired: 'E_AUTH_REQUIRED',
   /** 项目不存在（注册表查无此 id） */
   ProjectNotFound: 'E_PROJECT_NOT_FOUND',
+  /** chat 会话（thread）不存在 */
+  ChatThreadNotFound: 'E_CHAT_THREAD_NOT_FOUND',
   /** 项目目录已存在且非空 */
   ProjectExists: 'E_PROJECT_EXISTS',
   /** 项目结构非法或缺关键文件（project.godot / 测试脚本），或 import、boot 冒烟未通过 */

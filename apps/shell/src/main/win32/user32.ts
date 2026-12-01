@@ -16,33 +16,24 @@ import { isTargetWindow, type WindowCandidate } from './window-filter'
 const user32 = koffi.load('user32.dll')
 
 // ---- 基础窗口 API ----
+// 注意：SetWindowPos（同步跨进程消息，会阻塞调用线程）不在本文件——窗口手术统一走
+// win32/rect-worker.ts（FFI worker 线程，主进程消息泵永不阻塞，M2/M3 挂死根治）。
 const IsWindow = user32.func('bool IsWindow(intptr hwnd)')
 const IsWindowVisible = user32.func('bool IsWindowVisible(intptr hwnd)')
+// 挂起检测（任务管理器「未响应」同款判定）：挂起窗口拒绝手术，调用方跳过等 exit 收敛。
+const IsHungAppWindow = user32.func('bool IsHungAppWindow(intptr hwnd)')
 const GetWindowThreadProcessId = user32.func('uint32 GetWindowThreadProcessId(intptr hwnd, void *pidOut)')
 const GetParent = user32.func('intptr GetParent(intptr hwnd)')
 const GetWindow = user32.func('intptr GetWindow(intptr hwnd, uint32 cmd)')
-const SetWindowPos = user32.func(
-  'bool SetWindowPos(intptr hwnd, intptr after, int x, int y, int cx, int cy, uint32 flags)'
-)
+
+export function isLiveWindow(hwnd: number): boolean {
+  if (!IsWindow(hwnd)) return false
+  return !IsHungAppWindow(hwnd)
+}
 
 // ---- EnumWindows + 注册回调 ----
 const wndEnumProc = koffi.proto('bool WndEnumProc(intptr hwnd, intptr lparam)')
 const EnumWindows = user32.func('bool EnumWindows(WndEnumProc *proc, intptr lparam)')
-
-export function isLiveWindow(hwnd: number): boolean {
-  return IsWindow(hwnd)
-}
-
-export function placeWindow(
-  hwnd: number,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  flags: number
-): void {
-  SetWindowPos(hwnd, 0, x, y, width, height, flags >>> 0)
-}
 
 /** 枚举全部顶层窗口的候选信息（过滤谓词在 window-filter，纯函数可测）。 */
 export function collectTopLevelWindows(): WindowCandidate[] {

@@ -1,0 +1,245 @@
+# anfogame gateway WS 拨入面契约（SSOT，AsyncAPI 3.0）
+# godot-ai 插件（WS 客户端，连接 ws://127.0.0.1:<ws_port>）↔ gateway（WS listener，接管上游 Python server 角色）。
+# 协议源头 = 上游 godot-ai v4.4.2（vendored）；帧语义的 file:line 证据见 apps/gateway/docs/protocol.md。
+#
+# 变更纪律：本文件改动必须与再生成产物同一提交（pnpm contract:gen）；
+# drift 由 pnpm contract:check 拦截（verify 一并执行）。
+# 生成物：src/godotai/generated/ws-messages.d.ts（全部消息载荷的 TS 类型）。
+asyncapi: 3.0.0
+info:
+  title: anfogame gateway WS（godot-ai 插件拨入面）
+  version: 0.3.0
+  description: |
+    四步 HMAC 握手 + 命令信封 + 事件帧（协议 v2，server_version 恒 4.4.2）。
+    传输：全部消息为 UTF-8 文本帧上的 JSON 对象；二进制帧拒绝。
+    握手前对端帧上限 8 KiB，握手通过后提升至 4 MiB。
+    握手 = 四步定序：auth_hello → auth_challenge → auth_response → handshake_ack（整体 5s 超时，
+    任何阶段违约按 close code 断开）。close code：1008=帧形状/字段域/JSON 非法；4001=重复 session_id；
+    4002=协议版本或帧阶段不符或 Godot<4.7；4003=nonce/proof 失败。
+    鉴权：HMAC-SHA256，key = capability websocket 令牌（64 小写 hex 的 ASCII 字节，永不上线）；
+    proof 转录 = 域串 + 每值 `\n<UTF-8字节数>:<值>`（int 十进制）。
+    HMAC 证明通过前不暴露元数据；版本门 = server_version 字符串精确相等。
+    命令往返：gateway 按 request_id 维护 pending 表；插件 deferred 命令由最终帧携带同一 request_id 结算
+    （gateway 侧超时作废 pending，错误回 DEFERRED_TIMEOUT 语义由插件自己回）。
+servers:
+  production:
+    host: '127.0.0.1:{ws_port}'
+    protocol: ws
+    description: loopback only（ws_port 由 HTTP 面 /godot-ai/status 经 capability bearer 发现）
+    variables:
+      ws_port:
+        default: '9500'
+        enum: ['9500']
+channels:
+  godotAiSocket:
+    address: /
+    title: godot-ai 插件会话
+    description: 单连接 = 一个插件会话（握手指纹 + project 元数据；重复 session_id 4001 断开）
+    messages:
+      authHello:
+        $ref: '#/components/messages/AuthHello'
+      authChallenge:
+        $ref: '#/components/messages/AuthChallenge'
+      authResponse:
+        $ref: '#/components/messages/AuthResponse'
+      handshakeAck:
+        $ref: '#/components/messages/HandshakeAck'
+      command:
+        $ref: '#/components/messages/CommandRequest'
+      commandResponse:
+        $ref: '#/components/messages/CommandResponse'
+      pluginEvent:
+        $ref: '#/components/messages/PluginEvent'
+operations:
+  receiveAuthHello:
+    action: receive
+    channel: { $ref: '#/channels/godotAiSocket' }
+    messages: [{ $ref: '#/channels/godotAiSocket/messages/authHello' }]
+    title: 握手①：插件发出 hello
+  sendAuthChallenge:
+    action: send
+    channel: { $ref: '#/channels/godotAiSocket' }
+    messages: [{ $ref: '#/channels/godotAiSocket/messages/authChallenge' }]
+    title: 握手②：gateway 回 challenge（6 键精确集）
+  receiveAuthResponse:
+    action: receive
+    channel: { $ref: '#/channels/godotAiSocket' }
+    messages: [{ $ref: '#/channels/godotAiSocket/messages/authResponse' }]
+    title: 握手③：插件交 proof + 元数据（12 键精确集；proof 校验通过才提帧上限）
+  sendHandshakeAck:
+    action: send
+    channel: { $ref: '#/channels/godotAiSocket' }
+    messages: [{ $ref: '#/channels/godotAiSocket/messages/handshakeAck' }]
+    title: 握手④：gateway ack（3 键精确集；先 reserve 会话再发 ACK）
+  sendCommand:
+    action: send
+    channel: { $ref: '#/channels/godotAiSocket' }
+    messages: [{ $ref: '#/channels/godotAiSocket/messages/command' }]
+    title: 命令下发（editor_call 的 WS 腿）
+  receiveCommandResponse:
+    action: receive
+    channel: { $ref: '#/channels/godotAiSocket' }
+    messages: [{ $ref: '#/channels/godotAiSocket/messages/commandResponse' }]
+    title: 命令响应（每个响应都带 readiness，gateway 借此自愈会话缓存）
+  receivePluginEvent:
+    action: receive
+    channel: { $ref: '#/channels/godotAiSocket' }
+    messages: [{ $ref: '#/channels/godotAiSocket/messages/pluginEvent' }]
+    title: 插件事件帧（非命令响应）
+components:
+  messageTraits:
+    frameEnvelope:
+      description: JSON 对象帧（UTF-8 文本帧）
+  messages:
+    AuthHello:
+      title: 握手① hello
+      payload: { $ref: '#/components/schemas/AuthHello' }
+    AuthChallenge:
+      title: 握手② challenge
+      payload: { $ref: '#/components/schemas/AuthChallenge' }
+    AuthResponse:
+      title: 握手③ response
+      payload: { $ref: '#/components/schemas/AuthResponse' }
+    HandshakeAck:
+      title: 握手④ ack
+      payload: { $ref: '#/components/schemas/HandshakeAck' }
+    CommandRequest:
+      title: 命令请求
+      payload: { $ref: '#/components/schemas/CommandRequest' }
+    CommandResponse:
+      title: 命令响应
+      payload: { $ref: '#/components/schemas/CommandResponse' }
+    PluginEvent:
+      title: 插件事件
+      payload: { $ref: '#/components/schemas/PluginEvent' }
+  schemas:
+    Hex64:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: 32 随机字节的小写 hex
+    ProtocolVersion:
+      type: integer
+      const: 2
+    Readiness:
+      type: string
+      enum: [ready, importing, playing, no_scene]
+    AuthHello:
+      type: object
+      additionalProperties: false
+      required: [type, protocol_version, client_nonce]
+      properties:
+        type: { const: auth_hello }
+        protocol_version: { $ref: '#/components/schemas/ProtocolVersion' }
+        client_nonce: { $ref: '#/components/schemas/Hex64' }
+    AuthChallenge:
+      type: object
+      additionalProperties: false
+      description: 字段集必须精确等于 6 键（extra="forbid"）
+      required: [type, protocol_version, client_nonce, server_nonce, server_version, server_proof]
+      properties:
+        type: { const: auth_challenge }
+        protocol_version: { $ref: '#/components/schemas/ProtocolVersion' }
+        client_nonce: { $ref: '#/components/schemas/Hex64', description: 回显 }
+        server_nonce: { $ref: '#/components/schemas/Hex64' }
+        server_version: { type: string, const: '4.4.2' }
+        server_proof:
+          type: string
+          description: 转录 HMAC（域 godot-ai-ws-v2/server-proof）
+    AuthResponse:
+      type: object
+      additionalProperties: false
+      description: 字段集必须精确等于 12 键；proof 校验通过前元数据不披露
+      required:
+        - type
+        - protocol_version
+        - client_nonce
+        - server_nonce
+        - client_proof
+        - session_id
+        - godot_version
+        - project_path
+        - plugin_version
+        - readiness
+        - editor_pid
+        - server_launch_mode
+      properties:
+        type: { const: auth_response }
+        protocol_version: { $ref: '#/components/schemas/ProtocolVersion' }
+        client_nonce: { $ref: '#/components/schemas/Hex64' }
+        server_nonce: { $ref: '#/components/schemas/Hex64' }
+        client_proof:
+          type: string
+          description: 元数据绑定 HMAC（域 godot-ai-ws-v2/client-proof，11 值定序）
+        session_id: { type: string, description: 形如 godot-ai@<16hex>；重复 4001 断开 }
+        godot_version: { type: string, description: 需 ≥4.7（版本门在插件内） }
+        project_path: { type: string, description: 原串不规范化 }
+        plugin_version: { type: string }
+        readiness: { $ref: '#/components/schemas/Readiness' }
+        editor_pid: { type: integer, minimum: 0 }
+        server_launch_mode: { type: string, description: 如 managed / external }
+    HandshakeAck:
+      type: object
+      additionalProperties: false
+      description: 字段集必须精确等于 3 键；server_version 必须与 challenge 一致
+      required: [type, protocol_version, server_version]
+      properties:
+        type: { const: handshake_ack }
+        protocol_version: { $ref: '#/components/schemas/ProtocolVersion' }
+        server_version: { type: string, const: '4.4.2' }
+    CommandRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, command]
+      properties:
+        request_id: { type: string, description: 服务端生成 uuid4().hex（32 小写 hex）；回包关联键 }
+        command: { type: string, description: 插件命令名（snake_case，契约 = 插件命令注册表） }
+        params:
+          type: object
+          additionalProperties: true
+          description: 处理器参数；缺省 {}；NaN/Infinity 必须发送前拒绝
+    CommandResponse:
+      type: object
+      additionalProperties: false
+      required: [request_id, status, readiness]
+      properties:
+        request_id: { type: string }
+        status: { type: string, enum: [ok, error] }
+        data:
+          description: 成功载荷；缺省 {}；deferred 命令由最终帧携带同一 request_id
+          default: {}
+        error:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/ErrorDetail'
+        readiness: { $ref: '#/components/schemas/Readiness' }
+        error_watermark:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+          description: ≥0 固定计数键（如 run_seq/editor_ring）
+    PluginEvent:
+      type: object
+      additionalProperties: false
+      required: [type, event, data]
+      properties:
+        type: { const: event }
+        event:
+          type: string
+          enum: [scene_changed, play_state_changed, readiness_changed, custom_tools_changed, plugin_event, telemetry_opt_out]
+        data: { type: object, additionalProperties: true }
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            插件错误码全集（EDITOR_NOT_READY 子码只出现在 error.data.sub_code）：
+            INVALID_PARAMS / EDITED_SCENE_MISMATCH / EDITOR_NOT_READY / UNKNOWN_COMMAND / INTERNAL_ERROR /
+            DEFERRED_TIMEOUT / FILESYSTEM_DISCOVERY_FAILED / TRANSPORT_OUTCOME_UNKNOWN / TRANSPORT_OVERLOADED /
+            NEW_CLIENT_SESSION_REQUIRED / ATTACH_LOCK_TIMEOUT / ATTACH_LOCK_ERROR / ATTACH_RUNTIME_DIR_ERROR /
+            PORT_OCCUPIED / BACKEND_START_FAILED / BACKEND_START_TIMEOUT / EVAL_COMPILE_ERROR / EVAL_RUNTIME_ERROR /
+            EVAL_GAME_NOT_READY / EVAL_HUNG / EVAL_RESULT_TOO_LARGE / GAME_HELPER_TIMEOUT / NODE_NOT_FOUND /
+            RESOURCE_NOT_FOUND / PROPERTY_NOT_ON_CLASS / VALUE_OUT_OF_RANGE / WRONG_TYPE / MISSING_REQUIRED_PARAM /
+            CUSTOM_TOOL_NOT_UNDOABLE / CUSTOM_TOOL_DISABLED / TEST_RUN_TIMEOUT
+        message: { type: string }
+        data: { type: object, additionalProperties: true }

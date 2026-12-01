@@ -1,18 +1,28 @@
 /**
- * ChatService：壳内 chat agent 的主进程编排（M3 / P0 冒烟）。
+ * ChatService：壳内 chat agent 的主进程编排（M3）。
  *
- * - agent 模式：Cline SDK 轻量 Agent（providerId=openai-compatible + MiniMax CN baseUrl 显式指定）。
+ * - agent 模式：Cline SDK 轻量 Agent（providerId=openai-compatible + MiniMax CN baseUrl 显式指定），
+ *   工具面 = gateway 聚合工具（经 GatewayClient HTTP 出站，结构化错误回传模型）。
  *   配置惰性构造（首次 send 时），缺任一 env 抛 E_CHAT_NOT_CONFIGURED（fail-fast，不阻塞壳其余功能）。
+ *   gateway sidecar 同样惰性 ensure（复用已有实例或 spawn，见 gateway/manager.ts）。
  * - mock 模式：显式 ANFOGAME_CHAT_MODE=mock 进入（P0 冒烟专用，合成 ChatEvent 流验证 IPC 全链），
- *   绝不作为配置缺失时的静默兜底。
- * - run 单飞：running 时 send 拒绝 E_CHAT_RUNNING；一切 run 有终态（completed/aborted/error），无永久 running。
+ *   绝不作为配置缺失时的静默兜底；thread API 走内存假会话（不触碰 gateway）。
+ * - run 单飞：running 时 send 与 thread 写操作拒绝 E_CHAT_RUNNING；一切 run 有终态。
+ * - 会话持久化：SSOT = gateway SQLite（AgentRuntimeStateSnapshot 全量 JSON，run 终态整体覆盖，
+ *   自收敛）；agent.restore() 从快照播种，渲染投影由 snapshot.ts 从快照派生（与事件投影同一目标模型）。
  */
 
 import { Agent, createTool, type AgentTool } from '@cline/sdk'
+import type { AgentMessage } from '@cline/agents'
+import type { ChatThreadMetaDto } from '@anfogame/gateway/api'
 import { ServiceError } from '../errors'
 import { logger } from '../logger'
-import type { ChatEvent, ChatRunStatus } from '../../shared/ipc'
+import type { ChatEvent, ChatRunStatus, ChatThreadMeta, ChatThreadPayload } from '../../shared/ipc'
 import { projectAgentEvent, mapRunStatus } from './events'
+import { buildGatewayTools } from './gateway-tools'
+import { extractSnapshotMessages, projectSnapshotMessages } from './snapshot'
+import type { GatewayClient } from '../gateway/client'
+import type { GatewayManager } from '../gateway/manager'
 
 export type ChatMode = 'mock' | 'agent'
 
@@ -49,17 +59,41 @@ function buildEchoTool(): AgentTool {
 /** mock 模式合成流的节奏常量（总时长有界，杜绝永久 running）。 */
 const MOCK_TICK_MS = 24
 
+/** agent 模式当前会话状态：元数据 + gateway session id（记账归属）+ 最近快照消息缓存。 */
+interface ThreadState {
+  meta: ChatThreadMeta
+  sessionId: string
+  history: readonly AgentMessage[]
+}
+
+const MOCK_THREAD_ID = 'mock-thread'
+
+/** gateway ChatThreadMetaDto → IPC ChatThreadMeta（剥 sessionId：记账面不进 renderer）。 */
+function metaOf(dto: ChatThreadMetaDto): ChatThreadMeta {
+  return { id: dto.id, title: dto.title, createdAt: dto.createdAt, updatedAt: dto.updatedAt }
+}
+
 export class ChatService {
   private readonly mode: ChatMode
+  private readonly gateway: GatewayManager
   private readonly onEvent: (ev: ChatEvent) => void
   private agent: Agent | null = null
   private running = false
   private abortRequested = false
   private mockTimer: ReturnType<typeof setInterval> | null = null
+  /** agent 模式当前会话；null = 首次 send 时自动建 */
+  private thread: ThreadState | null = null
+  /** 各会话最近快照消息缓存（selectThread 装载 / run 终态更新） */
+  private readonly histories = new Map<string, readonly AgentMessage[]>()
+  /** mock 模式内存假会话（与 agent 模式同契约的 renderer 面，不触碰 gateway） */
+  private mockThread: ChatThreadMeta
 
-  constructor(onEvent: (ev: ChatEvent) => void) {
+  constructor(gateway: GatewayManager, onEvent: (ev: ChatEvent) => void) {
     this.mode = resolveMode()
+    this.gateway = gateway
     this.onEvent = onEvent
+    const now = new Date().toISOString()
+    this.mockThread = { id: MOCK_THREAD_ID, title: '新会话', createdAt: now, updatedAt: now }
     logger.info('chat service ready', { mode: this.mode })
   }
 
@@ -104,6 +138,73 @@ export class ChatService {
     }
   }
 
+  /* ----------------------------- 会话（thread）API ----------------------------- */
+
+  private assertNotRunning(op: string): void {
+    if (this.running) throw new ServiceError('E_CHAT_RUNNING', `run 进行中，禁止 ${op}（先中止或等待完成）`)
+  }
+
+  async listThreads(): Promise<ChatThreadMeta[]> {
+    if (this.mode === 'mock') return [this.mockThread]
+    const client = await this.gateway.ensure()
+    return (await client.listThreads()).map(metaOf)
+  }
+
+  async newThread(title?: string): Promise<ChatThreadMeta> {
+    this.assertNotRunning('新建会话')
+    if (this.mode === 'mock') {
+      this.mockThread = { ...this.mockThread, title: title ?? '新会话', updatedAt: new Date().toISOString() }
+      return this.mockThread
+    }
+    const client = await this.gateway.ensure()
+    const dto = await client.createThread(title)
+    const meta = metaOf(dto)
+    this.thread = { meta, sessionId: dto.sessionId, history: [] }
+    logger.info('chat thread created', { via: 'ipc-new', threadId: meta.id, sessionId: dto.sessionId })
+    return meta
+  }
+
+  /** 切换会话：装载快照（SSOT）并投影为 renderer 消息；agent 在下次 send 时从该快照 restore。 */
+  async selectThread(threadId: string): Promise<ChatThreadPayload> {
+    this.assertNotRunning('切换会话')
+    if (this.mode === 'mock') {
+      this.mockThread = { ...this.mockThread, updatedAt: new Date().toISOString() }
+      return { thread: this.mockThread, messages: [] }
+    }
+    const client = await this.gateway.ensure()
+    const detail = await client.getThread(threadId)
+    const history = extractSnapshotMessages(detail.snapshot)
+    const meta = metaOf(detail)
+    this.thread = { meta, sessionId: detail.sessionId, history }
+    this.histories.set(threadId, history)
+    return { thread: meta, messages: projectSnapshotMessages(history) }
+  }
+
+  async renameThread(threadId: string, title: string): Promise<ChatThreadMeta> {
+    this.assertNotRunning('重命名会话')
+    if (this.mode === 'mock') {
+      this.mockThread = { ...this.mockThread, title, updatedAt: new Date().toISOString() }
+      return this.mockThread
+    }
+    const client = await this.gateway.ensure()
+    const meta = metaOf(await client.renameThread(threadId, title))
+    if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, meta }
+    return meta
+  }
+
+  async deleteThread(threadId: string): Promise<null> {
+    this.assertNotRunning('删除会话')
+    if (this.mode !== 'mock') {
+      const client = await this.gateway.ensure()
+      await client.deleteThread(threadId)
+    }
+    this.histories.delete(threadId)
+    if (this.thread !== null && this.thread.meta.id === threadId) this.thread = null
+    return null
+  }
+
+  /* ----------------------------- mock 模式 ----------------------------- */
+
   private emit(ev: ChatEvent): void {
     this.onEvent(ev)
   }
@@ -114,8 +215,6 @@ export class ChatService {
       this.mockTimer = null
     }
   }
-
-  /* ----------------------------- mock 模式 ----------------------------- */
 
   private runMock(text: string): Promise<void> {
     return new Promise((resolve) => {
@@ -162,9 +261,10 @@ export class ChatService {
 
   /**
    * 惰性构造 Agent：缺配置抛 E_CHAT_NOT_CONFIGURED（业务错误 → renderer 结构化提示），
-   * 不在壳启动期阻塞非 chat 功能。
+   * 不在壳启动期阻塞非 chat 功能。工具面 = gateway 聚合工具；session 归属按调用时的
+   * 当前会话解析（构造时不绑定——会话可切换）。
    */
-  private ensureAgent(): Agent {
+  private ensureAgent(client: GatewayClient): Agent {
     if (this.agent !== null) return this.agent
     const baseUrl = envOr('ANFOGAME_CHAT_BASE_URL', '')
     const model = envOr('ANFOGAME_CHAT_MODEL', '')
@@ -180,7 +280,15 @@ export class ChatService {
       modelId: model,
       apiKey,
       baseUrl,
-      tools: [buildEchoTool()]
+      tools: buildGatewayTools((name, args) => client.callTool(name, args, this.thread?.sessionId ?? null)),
+      systemPrompt: [
+        '你是 anfogame 壳内的游戏生成 agent。通过提供的工具操作 gateway 聚合工具面：',
+        '- project_list 先查看现有项目；project_create 从 minimal-2d 模板创建新项目（目标为 Windows 路径）；',
+        '- editor_start / editor_call 驱动 headless 编辑器（godot-ai ops，契约见上游 TOOLS.md）；',
+        '- test_run 在项目上自证测试通过（passed>0 且 failed=0）。',
+        '生成游戏时分阶段产出：可运行 → 可玩 → 测试通过；路径操作严格限定在项目目录内。',
+        '当前会话的全部工具调用会记账到 gateway 审计（session 归属当前 chat 会话）。'
+      ].join('\n')
     })
     created.subscribe((ev) => {
       // SDK abort() 在其 abortController 创建前是静默 no-op（0.2.2 实测：execute 异步初始化窗口）。
@@ -202,7 +310,18 @@ export class ChatService {
   }
 
   private async runAgent(text: string): Promise<void> {
-    const agent = this.ensureAgent()
+    const client = await this.gateway.ensure()
+    // 当前会话（首次 send 自动建）：先建会话再建 agent，工具调用才有 session 归属
+    if (this.thread === null) {
+      const dto = await client.createThread()
+      this.thread = { meta: metaOf(dto), sessionId: dto.sessionId, history: [] }
+      logger.info('chat thread created', { via: 'send', threadId: this.thread.meta.id, sessionId: dto.sessionId })
+    }
+    const thread = this.thread
+    const agent = this.ensureAgent(client)
+    // 消息历史 SSOT = 快照：每次 run 前从会话历史播种（幂等——继续同一会话时即当前状态）
+    agent.restore(thread.history)
+    const runThreadId = thread.meta.id
     let resultStatus: ChatRunStatus
     let outputText = ''
     let errorMessage: string | null = null
@@ -221,6 +340,21 @@ export class ChatService {
         logger.error('agent run failed', e)
       }
     }
+    // 快照持久化（全量覆盖，自收敛）：失败不吞（日志留痕），不改变 run 终态
+    await this.persistSnapshot(client, runThreadId)
     this.emit({ type: 'run-finished', status: resultStatus, outputText, errorMessage })
+  }
+
+  private async persistSnapshot(client: GatewayClient, threadId: string): Promise<void> {
+    if (this.agent === null) return
+    try {
+      const snap: unknown = this.agent.snapshot()
+      const history = extractSnapshotMessages(snap)
+      this.histories.set(threadId, history)
+      if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, history }
+      await client.saveThreadSnapshot(threadId, snap)
+    } catch (e) {
+      logger.error('chat snapshot persist failed', { threadId, error: e instanceof Error ? e.message : String(e) })
+    }
   }
 }

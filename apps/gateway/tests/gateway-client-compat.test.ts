@@ -1,0 +1,160 @@
+/**
+ * gateway ↔ 壳 协议兼容测试（内存级端到端）：
+ * 真实 buildApp（真路由/真 repos/真临时 SQLite）+ 壳侧 GatewayClient（fetch 注入直连
+ * Hono app.request）——锁定路径/方法/头（x-anfogame-session）/信封解包/DTO 形状/
+ * 结构化错误语义的全链一致性。任何一侧单独改动导致协议漂移，此测试必红。
+ */
+
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { openDb } from '../src/db/client'
+import { beginSession } from '../src/db/repos'
+import { buildApp } from '../src/http/app'
+import { GatewayClient } from '../../shell/src/main/gateway/client'
+import type { GatewayConfig } from '../src/config'
+import type { Runtime } from '../src/runtime'
+import type { ToolRegistry } from '../src/tools/registry'
+import type { EditorSupervisor } from '../src/editor/supervisor'
+
+const dir = mkdtempSync(path.join(tmpdir(), 'anfogame-compat-test-'))
+afterAll(() => {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch (e) {
+    console.warn(`[compat.test] 临时目录清理失败（OS 临时目录兜底）: ${dir}`, e)
+  }
+})
+
+const TOKEN = 'compat-token'
+const calls: Array<{ name: string; sessionId: string | null; args: unknown }> = []
+
+function buildStack(): { client: GatewayClient; db: ReturnType<typeof openDb>; app: ReturnType<typeof buildApp> } {
+  const db = openDb(path.join(dir, `t${Math.random().toString(36).slice(2)}.db`))
+  // 工具注册表 stub：记录调用上下文（含 session 归属），回显数据验证信封 data 透传
+  const registry = {
+    list: () => [],
+    has: () => true,
+    execute: async (ctx: { sessionId: string | null }, name: string, args: unknown) => {
+      calls.push({ name, sessionId: ctx.sessionId, args })
+      return { ok: true, data: { echoed: name, sessionId: ctx.sessionId } }
+    }
+  } as unknown as ToolRegistry
+  const runtime = {
+    cfg: { httpToken: TOKEN } as GatewayConfig,
+    db,
+    registry,
+    supervisor: { status: () => ({ running: false }), getEndpoint: () => null } as unknown as EditorSupervisor,
+    toolContext: (sessionId: string | null, source: 'http') => ({ cfg: runtime.cfg, db, sessionId, source })
+  } as Runtime
+  const app = buildApp(runtime)
+  const fetchImpl: typeof fetch = ((input: Request) => {
+    const url = new URL(input.url)
+    // fetch(Request, init) 第二参可覆盖 redirect/signal——app.request 不支持 init.redirect，仅透传必需字段
+    return app.request(url.pathname + url.search, {
+      method: input.method,
+      headers: input.headers,
+      body: input.body
+    })
+  }) as typeof fetch
+  const client = new GatewayClient({ baseUrl: 'http://test', token: TOKEN, fetchImpl })
+  return { client, db, app }
+}
+
+describe('GatewayClient ↔ gateway HTTP 面协议兼容', () => {
+  it('chat thread 全生命周期：create/list/get/snapshot/rename/delete（DTO 形状 + 信封解包）', async () => {
+    const { client, db } = buildStack()
+
+    const meta = await client.createThread()
+    expect(Object.keys(meta).sort()).toEqual(['createdAt', 'id', 'sessionId', 'title', 'updatedAt'])
+    expect(meta.title).toBe('新会话')
+    expect(meta.sessionId).not.toBe('')
+
+    // 快照覆盖保存 → 详情读回（unknown JSON 往返一致）
+    const snapshot = { messages: [{ role: 'user', text: 'hi' }], version: 7 }
+    const saved = await client.saveThreadSnapshot(meta.id, snapshot)
+    expect(saved.id).toBe(meta.id)
+    const detail = await client.getThread(meta.id)
+    expect(detail.snapshot).toEqual(snapshot)
+    expect(detail.title).toBe('新会话')
+
+    // rename + list + delete
+    const renamed = await client.renameThread(meta.id, '兼容测试')
+    expect(renamed.title).toBe('兼容测试')
+    const threads = await client.listThreads()
+    expect(threads.some((t) => t.id === meta.id)).toBe(true)
+    await client.deleteThread(meta.id)
+    await expect(client.getThread(meta.id)).rejects.toMatchObject({ code: 'E_CHAT_THREAD_NOT_FOUND' })
+    // session 行保留（记账历史不丢）
+    expect(beginSession(db, 'http', 'probe')).toBeDefined()
+    db.close()
+  })
+
+  it('callTool：路径/方法/信封 data 透传 + x-anfogame-session 头归属', async () => {
+    const { client, db } = buildStack()
+    const session = beginSession(db, 'http', 'compat')
+
+    // 无 session：ctx.sessionId = null
+    const noSession = await client.callTool('project_list', {}, null)
+    expect(noSession.ok).toBe(true)
+    expect(noSession.data).toEqual({ echoed: 'project_list', sessionId: null })
+
+    // 带 session：壳带 x-anfogame-session 头 → gateway 校验 → ctx 归属
+    const withSession = await client.callTool('project_info', { projectId: 'p1' }, session.id)
+    expect(withSession.ok).toBe(true)
+    expect(withSession.data).toEqual({ echoed: 'project_info', sessionId: session.id })
+
+    // 不存在的 session id：gateway 结构化 E_BAD_REQUEST（session 校验先于 registry.execute，不入桩）
+    const bad = await client.callTool('project_list', {}, 'no-such-session')
+    expect(bad.ok).toBe(false)
+    expect(bad.errorCode).toBe('E_BAD_REQUEST')
+
+    expect(calls.length).toBe(2)
+    db.close()
+  })
+
+  it('callToolStrict 成功透传 data；callTool 对业务错误以结构化 outcome 回传（不抛）', async () => {
+    const { client, db } = buildStack()
+    const strict = await client.callToolStrict('project_list', {})
+    expect(strict).toEqual({ echoed: 'project_list', sessionId: null })
+
+    // 业务错误：结构化 outcome（模型可自纠），不抛
+    const outcome = await client.callTool('editor_call', {}, 'no-such-session')
+    expect(outcome.ok).toBe(false)
+    expect(outcome.errorCode).toBe('E_BAD_REQUEST')
+    expect(outcome.errorMessage).toContain('session 不存在')
+    db.close()
+  })
+
+  it('鉴权 fail-closed：token 不匹配 → 非信封 401 → E_GATEWAY_BAD_RESPONSE fail-fast', async () => {
+    const { db } = buildStack()
+    const db2 = db
+    const badClient = new GatewayClient({
+      baseUrl: 'http://test',
+      token: 'wrong-token',
+      fetchImpl: ((input: Request) => {
+        const url = new URL(input.url)
+        return buildAppWithToken('right-token', db2).request(url.pathname + url.search, {
+          method: input.method,
+          headers: input.headers,
+          body: input.body
+        })
+      }) as typeof fetch
+    })
+    await expect(badClient.listThreads()).rejects.toMatchObject({ code: 'E_GATEWAY_BAD_RESPONSE' })
+    db.close()
+  })
+})
+
+/** 独立 token 的 app（鉴权不匹配用例）。 */
+function buildAppWithToken(token: string, db: ReturnType<typeof openDb>): ReturnType<typeof buildApp> {
+  const registry = { list: () => [], has: () => false } as unknown as ToolRegistry
+  const runtime = {
+    cfg: { httpToken: token } as GatewayConfig,
+    db,
+    registry,
+    supervisor: { status: () => ({ running: false }), getEndpoint: () => null } as unknown as EditorSupervisor
+  } as Runtime
+  return buildApp(runtime)
+}

@@ -4,7 +4,7 @@
  */
 
 export const IPC = {
-  /** invoke：启动 Godot（stock 二进制 + 官方 demo）并收编其窗口 */
+  /** invoke：启动 Godot（官方 demo 或指定项目）并收编其窗口；载荷可选 {projectId} */
   embed: 'shell:embed',
   /** invoke：解除收编并停止 Godot 进程 */
   release: 'shell:release',
@@ -17,7 +17,23 @@ export const IPC = {
   /** invoke：renderer → main，中止当前 run */
   chatAbort: 'chat:abort',
   /** send：main → renderer，chat 事件流（ChatEvent） */
-  chatEvents: 'chat:events'
+  chatEvents: 'chat:events',
+  /** invoke：列出 chat 会话（thread）元数据（不含消息） */
+  chatThreadsList: 'chat:threads:list',
+  /** invoke：新建 chat 会话；载荷可选 {title} */
+  chatThreadsNew: 'chat:threads:new',
+  /** invoke：切换到指定会话；载荷 {threadId}；返回会话元数据 + 快照投影消息 */
+  chatThreadsSelect: 'chat:threads:select',
+  /** invoke：重命名会话；载荷 {threadId, title} */
+  chatThreadsRename: 'chat:threads:rename',
+  /** invoke：删除会话；载荷 {threadId} */
+  chatThreadsDelete: 'chat:threads:delete',
+  /** invoke：列出 gateway 注册的项目 */
+  projectList: 'project:list',
+  /** invoke：从模板建项目；载荷 {name, path?} */
+  projectCreate: 'project:create',
+  /** invoke：跑项目 headless 测试；载荷 {projectId} */
+  projectTestRun: 'project:test-run'
 } as const
 
 /** 占位 div 矩形（renderer 内容区坐标，CSS px == DIP，zoomFactor 恒为 1）。 */
@@ -66,6 +82,12 @@ export function ok<T>(data: T): Envelope<T> {
 
 export function err(code: string, message: string): Envelope<never> {
   return { c: code, data: null, message }
+}
+
+/** 信封解包（renderer 便捷面）：c≠0 抛 Error（code 结构化前缀，message 仅展示）。 */
+export function unwrapEnvelope<T>(env: Envelope<T>): T {
+  if (env.c === 0) return env.data
+  throw new Error(`${env.c}: ${env.message}`)
 }
 
 /* ============================== chat（M3） ============================== */
@@ -122,4 +144,98 @@ export interface ChatProjection {
 export function isChatSendPayload(v: unknown): v is { text: string } {
   if (typeof v !== 'object' || v === null) return false
   return typeof (v as Record<string, unknown>)['text'] === 'string'
+}
+
+/* ============================== chat 会话（thread，M3） ============================== */
+
+/** chat 会话元数据（列表面；不含消息与快照）。createdAt/updatedAt 为 ISO 字符串。 */
+export interface ChatThreadMeta {
+  id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** 切换会话的返回：元数据 + 快照投影出的历史消息（无快照时 messages 为空数组）。 */
+export interface ChatThreadPayload {
+  thread: ChatThreadMeta
+  messages: ChatMessage[]
+}
+
+/** 载荷守卫：{title?}（title 可省略或空串 → main 取默认标题）。 */
+export function isThreadCreatePayload(v: unknown): v is { title?: string } {
+  if (v === undefined || v === null) return true
+  if (typeof v !== 'object') return false
+  const t = (v as Record<string, unknown>)['title']
+  return t === undefined || typeof t === 'string'
+}
+
+/** 载荷守卫：{threadId}。 */
+export function isThreadRefPayload(v: unknown): v is { threadId: string } {
+  if (typeof v !== 'object' || v === null) return false
+  return typeof (v as Record<string, unknown>)['threadId'] === 'string'
+}
+
+/** 载荷守卫：{threadId, title}（title 必须非空）。 */
+export function isThreadRenamePayload(v: unknown): v is { threadId: string; title: string } {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return typeof r['threadId'] === 'string' && typeof r['title'] === 'string' && r['title'] !== ''
+}
+
+/* ============================== 项目管理（M3） ============================== */
+
+/** 项目实体投影（与 gateway ProjectRow 同构；IPC 面的展示 SSOT）。 */
+export interface ProjectInfo {
+  id: string
+  name: string
+  path: string
+  createdAt: string
+  lastOpenedAt: string
+}
+
+/** project_create 返回：项目实体 + 模板落地的耗时与文件数（UI 展示用）。 */
+export interface ProjectCreateResult {
+  project: ProjectInfo
+  importMs: number
+  smokeMs: number
+  filesCopied: number
+}
+
+/** test_run 返回（失败时 gateway 抛 E_TEST_FAILED 业务错误，含输出尾迹）。 */
+export interface TestRunResult {
+  passed: number
+  failed: number
+  exitCode: number
+  durationMs: number
+  stdoutTail: string
+  stderrTail: string
+}
+
+/** embed 载荷：缺省 = 官方 demo（M0 回归）；带 projectId = 项目感知试玩。 */
+export interface EmbedPayload {
+  projectId?: string
+}
+
+/** 载荷守卫：embed 可无载荷（demo）或 {projectId}。 */
+export function isEmbedPayload(v: unknown): v is EmbedPayload {
+  if (v === undefined || v === null) return true
+  if (typeof v !== 'object') return false
+  const p = (v as Record<string, unknown>)['projectId']
+  return p === undefined || typeof p === 'string'
+}
+
+/** 载荷守卫：{name, path?}（name 必须非空；path 可省略或空串 → gateway 缺省根）。 */
+export function isProjectCreatePayload(v: unknown): v is { name: string; path?: string } {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  if (typeof r['name'] !== 'string' || r['name'] === '') return false
+  const p = r['path']
+  return p === undefined || typeof p === 'string'
+}
+
+/** 载荷守卫：{projectId}。 */
+export function isProjectRefPayload(v: unknown): v is { projectId: string } {
+  if (typeof v !== 'object' || v === null) return false
+  return typeof (v as Record<string, unknown>)['projectId'] === 'string'
 }

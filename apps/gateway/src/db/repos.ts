@@ -8,9 +8,9 @@ import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
 import path from 'node:path'
 import type { GatewayDb } from './client'
 import { ErrorCode, GatewayError } from '../errors'
-import { projects, sessions, toolCalls, type ProjectRow, type SessionRow, type ToolCallRow } from './schema'
+import { chatThreads, projects, sessions, toolCalls, type ChatThreadRow, type ProjectRow, type SessionRow, type ToolCallRow } from './schema'
 
-export type { ProjectRow, SessionRow, ToolCallRow } from './schema'
+export type { ChatThreadRow, ProjectRow, SessionRow, ToolCallRow } from './schema'
 
 function nowIso(): string {
   return new Date().toISOString()
@@ -89,6 +89,63 @@ export function endSession(db: GatewayDb, sessionId: string): void {
 
 export function listSessions(db: GatewayDb, limit: number): SessionRow[] {
   return db.orm.select().from(sessions).orderBy(desc(sessions.startedAt)).limit(limit).all()
+}
+
+// ---- chat threads（壳内 chat 会话，M3）----
+
+export interface ChatThreadInput {
+  title: string
+  /** 1:1 gateway session（记账归属）；调用方先 beginSession 再传 id */
+  sessionId: string
+}
+
+export function createChatThread(db: GatewayDb, input: ChatThreadInput): ChatThreadRow {
+  const now = nowIso()
+  const row: ChatThreadRow = {
+    id: randomUUID(),
+    sessionId: input.sessionId,
+    title: input.title,
+    snapshot: null,
+    createdAt: now,
+    updatedAt: now
+  }
+  db.orm.insert(chatThreads).values(row).run()
+  return row
+}
+
+export function getChatThread(db: GatewayDb, id: string): ChatThreadRow {
+  const row = db.orm.select().from(chatThreads).where(eq(chatThreads.id, id)).get()
+  if (!row) throw new GatewayError(ErrorCode.ChatThreadNotFound, `chat 会话不存在: ${id}`)
+  return row
+}
+
+export function listChatThreads(db: GatewayDb): ChatThreadRow[] {
+  return db.orm.select().from(chatThreads).orderBy(desc(chatThreads.updatedAt)).all()
+}
+
+/** 覆盖式保存全量快照（每次 run 终态整体覆盖，自收敛）；可同时改标题。 */
+export function saveChatThreadSnapshot(
+  db: GatewayDb,
+  id: string,
+  snapshot: string | null,
+  title?: string
+): ChatThreadRow {
+  getChatThread(db, id)
+  const patch: Partial<ChatThreadRow> = { snapshot, updatedAt: nowIso() }
+  if (title !== undefined && title !== '') patch.title = title
+  db.orm.update(chatThreads).set(patch).where(eq(chatThreads.id, id)).run()
+  return getChatThread(db, id)
+}
+
+export function renameChatThread(db: GatewayDb, id: string, title: string): ChatThreadRow {
+  getChatThread(db, id)
+  db.orm.update(chatThreads).set({ title, updatedAt: nowIso() }).where(eq(chatThreads.id, id)).run()
+  return getChatThread(db, id)
+}
+
+export function deleteChatThread(db: GatewayDb, id: string): void {
+  getChatThread(db, id)
+  db.orm.delete(chatThreads).where(eq(chatThreads.id, id)).run()
 }
 
 // ---- audit（tool_calls）----

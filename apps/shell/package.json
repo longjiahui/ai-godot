@@ -19,6 +19,7 @@
     "@cline/agents": "0.2.2",
     "@cline/sdk": "0.2.2",
     "koffi": "^3.4.0",
+    "openapi-fetch": "^0.17.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {

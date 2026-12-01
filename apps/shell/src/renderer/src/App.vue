@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import EmbedStage from './components/EmbedStage.vue'
+import ProjectPanel from './components/ProjectPanel.vue'
 import ChatPanel from './chat/components/ChatPanel.vue'
+import ThreadList from './chat/components/ThreadList.vue'
 import type { EmbedResult, ShellEvent } from '../../shared/ipc'
 
 type Phase = 'idle' | 'launching' | 'embedded' | 'floating' | 'error'
@@ -35,12 +37,13 @@ function unwrapError(c: string, message: string): string {
   return c
 }
 
-async function start(): Promise<void> {
+/** 启动并收编：无参 = 官方 demo（M0 回归）；带 projectId = 项目感知试玩（M3）。 */
+async function start(payload?: { projectId: string }): Promise<void> {
   errorMessage.value = null
   floatingReason.value = null
   exitNote.value = null
   phase.value = 'launching'
-  const res = await window.shell.embed()
+  const res = await window.shell.embed(payload)
   if (res.c !== 0) {
     unwrapError(res.c, res.message)
     return
@@ -53,6 +56,10 @@ async function start(): Promise<void> {
     phase.value = 'floating'
     floatingReason.value = res.data.reason
   }
+}
+
+function playProject(projectId: string): void {
+  void start({ projectId })
 }
 
 async function stop(): Promise<void> {
@@ -75,7 +82,7 @@ onMounted(() => {
       embedInfo.value = null
     }
   })
-  // M0 验收形态：启动即自动拉起 demo 并收编
+  // M0 验收形态：启动即自动拉起 demo 并收编（AUTO_EMBED=0 时结构化报错展示）
   void start()
 })
 
@@ -91,13 +98,17 @@ onBeforeUnmount(() => {
       <span class="badge" :class="`badge--${phase}`">{{ phaseLabel }}</span>
       <span v-if="embedInfo" class="meta">pid={{ embedInfo.pid }}</span>
       <div class="spacer" />
-      <button class="btn" :disabled="phase === 'launching'" @click="start">启动 demo</button>
+      <button class="btn" :disabled="phase === 'launching'" @click="start()">启动 demo</button>
       <button class="btn btn--danger" :disabled="phase === 'idle' || phase === 'launching'" @click="stop">
         停止
       </button>
     </header>
 
     <div class="body">
+      <aside class="projects-wrap">
+        <ProjectPanel @play="playProject" />
+      </aside>
+
       <main v-if="showStage" class="stage-wrap">
         <EmbedStage>
           <div v-if="phase === 'launching'" class="stage-hint">正在启动 Godot…</div>
@@ -108,10 +119,11 @@ onBeforeUnmount(() => {
       </main>
 
       <main v-else class="stage-wrap stage-wrap--empty">
-        <div class="empty-hint">点击「启动 demo」运行官方 platformer demo</div>
+        <div class="empty-hint">在左侧选项目点「试玩」，或点「启动 demo」运行官方 platformer demo</div>
       </main>
 
       <aside class="chat-wrap">
+        <ThreadList />
         <ChatPanel />
       </aside>
     </div>
@@ -129,6 +141,12 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
 }
+.projects-wrap {
+  width: 280px;
+  flex: 0 0 280px;
+  border-right: 1px solid var(--anfo-border, #3c3c44);
+  min-height: 0;
+}
 .stage-wrap {
   flex: 1;
   min-width: 0;
@@ -138,5 +156,7 @@ onBeforeUnmount(() => {
   flex: 0 0 360px;
   border-left: 1px solid var(--anfo-border, #3c3c44);
   min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 </style>

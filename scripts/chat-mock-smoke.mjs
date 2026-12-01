@@ -9,13 +9,30 @@
  * 运行：node scripts/chat-mock-smoke.mjs（先 pnpm --filter @anfogame/shell build）
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const shellDir = fileURLToPath(new URL('../apps/shell/', import.meta.url))
-const CDP_PORT = 9222
-const CDP_HTTP = `http://127.0.0.1:${CDP_PORT}`
+
+/**
+ * CDP 端口：每次运行随机选（9000-9999 内未占用者）——固定端口的僵尸实例会截胡
+ * CDP 连接，让冒烟驱动一个 IPC 已死旧实例（实测教训：随机端口 + 退出前同步树杀）。
+ */
+async function pickCdpPort() {
+  for (let i = 0; i < 10; i++) {
+    const port = 9000 + Math.floor(Math.random() * 1000)
+    try {
+      await fetch(`http://127.0.0.1:${String(port)}/json/version`, { signal: AbortSignal.timeout(500) })
+    } catch {
+      return port // 无响应 = 空闲
+    }
+  }
+  return fail('无法选择空闲 CDP 端口（9000-9999 全被占用？）')
+}
+
+const CDP_PORT = await pickCdpPort()
+const CDP_HTTP = `http://127.0.0.1:${String(CDP_PORT)}`
 
 const results = []
 function report(name, pass, detail = '') {
@@ -36,7 +53,8 @@ const pending = new Map()
 
 function finish(code) {
   if (electron !== null && electron.pid !== undefined) {
-    spawn('taskkill', ['/PID', String(electron.pid), '/T', '/F'], { stdio: 'ignore', shell: true })
+    // 同步树杀（spawn 异步 + 立即 process.exit 会竞态泄漏僵尸实例——实测教训）
+    spawnSync('taskkill', ['/PID', String(electron.pid), '/T', '/F'], { stdio: 'ignore', shell: true })
   }
   try {
     ws?.close()
@@ -138,7 +156,7 @@ async function sendViaComposer(text) {
 }
 
 async function main() {
-  console.log('=== mock 活体冒烟：启动 Electron（CDP 9222） ===')
+  console.log(`=== mock 活体冒烟：启动 Electron（CDP ${String(CDP_PORT)}） ===`)
   electron = spawn('npx electron .', {
     cwd: shellDir,
     env: {
@@ -157,8 +175,23 @@ async function main() {
   await cdp('Runtime.enable')
   console.log('CDP 已连接 renderer')
 
-  // 0. chat 面板挂载（AuiProvider + primitives 链路活体）
+  // 0. chat 面板挂载（AuiProvider + primitives 链路活体）+ 项目面板/会话条挂载（M3 布局）
   await waitFor('chat 面板挂载', `document.querySelector('.chat') !== null && document.querySelector('.chat__input') !== null`)
+  await waitFor('项目面板挂载', `document.querySelector('.projects') !== null`)
+  await waitFor('会话条挂载（mock 内存会话）', `document.querySelector('.threads__chip') !== null`)
+  report('M3 布局（项目面板 + 会话条 + chat）', true)
+
+  // 0.5 会话条 mock 行为：新建（内存假会话 + 自动选中）→ 出现 --active 高亮
+  const newBtn = await evaluate(`(() => {
+    const btn = document.querySelector('.threads__new')
+    if (btn === null) return false
+    btn.click()
+    return true
+  })()`)
+  if (newBtn !== true) fail('找不到会话新建按钮（.threads__new）')
+  await waitFor('新建会话后出现选中态 chip', `document.querySelector('.threads__chip--active') !== null`)
+  const noThreadError = await evaluate(`document.querySelector('.threads__error') === null`)
+  report('thread 新建 + 选中（mock 内存假会话，无错误条）', noThreadError === true)
 
   // 1. Run A：composer 发送 → 流式渲染 + 工具卡 + completed 收敛
   await sendViaComposer('验证链路消息')

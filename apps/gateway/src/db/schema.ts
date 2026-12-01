@@ -42,6 +42,22 @@ export const toolCalls = sqliteTable('tool_calls', {
   ts: text('ts').notNull()
 })
 
+/**
+ * 壳内 chat 会话（M3）：thread 元数据 + agent 快照（SSOT 落 gateway SQLite，
+ * 不用 ClineCore 双库）。一个 thread 1:1 一个 gateway session（记账归属）；
+ * snapshot 为 AgentRuntimeStateSnapshot 全量 JSON（每次 run 终态整体覆盖，自收敛）。
+ */
+export const chatThreads = sqliteTable('chat_threads', {
+  id: text('id').primaryKey(),
+  sessionId: text('session_id').notNull(),
+  title: text('title').notNull(),
+  /** AgentRuntimeStateSnapshot JSON 文本；无 run 过为 null */
+  snapshot: text('snapshot'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull()
+})
+
 export type ProjectRow = typeof projects.$inferSelect
 export type SessionRow = typeof sessions.$inferSelect
 export type ToolCallRow = typeof toolCalls.$inferSelect
+export type ChatThreadRow = typeof chatThreads.$inferSelect

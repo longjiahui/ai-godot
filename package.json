@@ -8,9 +8,11 @@
     "build": "pnpm --filter @anfogame/shell build",
     "gateway:dev": "pnpm --filter @anfogame/gateway dev",
     "gateway:mcp": "pnpm --filter @anfogame/gateway mcp",
+    "contract:gen": "node scripts/contract-gen.mjs",
+    "contract:check": "node scripts/contract-gen.mjs --check",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "verify": "pnpm build && pnpm typecheck && pnpm test"
+    "verify": "pnpm contract:check && pnpm build && pnpm typecheck && pnpm test"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -18,5 +20,11 @@
       "esbuild",
       "koffi"
     ]
+  },
+  "devDependencies": {
+    "@asyncapi/parser": "^3.6.6",
+    "json-schema-to-typescript": "^16.0.0",
+    "openapi-typescript": "^7.13.0",
+    "yaml": "^2.9.1"
   }
 }

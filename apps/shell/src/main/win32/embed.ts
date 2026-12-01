@@ -17,6 +17,7 @@ import { logger } from '../logger'
 import type { GodotLaunch } from '../godot/launcher'
 import * as user32 from './user32'
 import { SWP_NOACTIVATE, SWP_NOZORDER, isStageRectUsable, stageToPhysical } from './geometry'
+import type { RectScheduler } from './rect-scheduler'
 
 const WINDOW_TIMEOUT_MS = 15_000
 const POLL_INTERVAL_MS = 150
@@ -48,21 +49,27 @@ export async function waitForWindow(
   }
 }
 
-/** 把被收编窗口放置到占位 div 当前对应的屏幕物理矩形（--wid 窗口是 owned 顶层窗口）。 */
-export function applyStageRect(hwnd: number, win: BrowserWindow, rect: StageRect): void {
+/** 把被收编窗口放置到占位 div 当前对应的屏幕物理矩形（--wid 窗口是 owned 顶层窗口）。
+ * 实际手术经 RectScheduler 在 worker 线程执行（SetWindowPos 同步跨进程消息永不阻塞主泵）。 */
+function applyStageRect(hwnd: number, win: BrowserWindow, rect: StageRect, rects: RectScheduler): void {
   const bounds = win.getContentBounds()
   const display = screen.getDisplayMatching(bounds)
   const phys = stageToPhysical(rect, { x: bounds.x, y: bounds.y }, display.scaleFactor)
-  user32.placeWindow(hwnd, phys.x, phys.y, phys.width, phys.height, SWP_NOZORDER | SWP_NOACTIVATE)
+  rects.place(hwnd, phys.x, phys.y, phys.width, phys.height, SWP_NOZORDER | SWP_NOACTIVATE)
 }
 
 export interface EmbedControllerDeps {
   win: BrowserWindow
   /** parentHwnd 由控制器传入：--wid 收编需要 Electron 主窗口 HWND */
-  launch: (parentHwnd: number) => GodotLaunch
+  launch: (parentHwnd: number, target: PlayTarget) => GodotLaunch
+  /** 窗口手术调度器（worker 线程执行 FFI） */
+  rects: RectScheduler
   /** 向 renderer 推送生命周期事件 */
   onEvent: (ev: ShellEvent) => void
 }
+
+/** 收编目标：官方 demo（M0 回归）或 gateway 注册的项目（M3 项目感知试玩）。 */
+export type PlayTarget = { kind: 'demo' } | { kind: 'project'; projectPath: string }
 
 type Mode = 'none' | 'embedded' | 'floating'
 
@@ -82,10 +89,10 @@ export class EmbedController {
 
   constructor(private readonly deps: EmbedControllerDeps) {}
 
-  async embed(): Promise<EmbedResult> {
+  async embed(target: PlayTarget = { kind: 'demo' }): Promise<EmbedResult> {
     this.stopChild('restart')
     const electronHwnd = getElectronHwnd(this.deps.win)
-    const launched = this.deps.launch(electronHwnd)
+    const launched = this.deps.launch(electronHwnd, target)
     this.child = launched.child
     this.pid = launched.pid
     this.mode = 'none'
@@ -95,8 +102,13 @@ export class EmbedController {
     try {
       // 官方 --wid 机制：游戏进程自己 parent 到 Electron 窗口，壳侧只等待与同步矩形
       const hwnd = await waitForWindow(launched.pid, electronHwnd)
+      if (!user32.isLiveWindow(hwnd)) {
+        // 窗口出现即失效/挂起：绝不做窗口手术（挂起窗口的 SetWindowPos 同步跨进程
+        // 发消息会阻塞主进程消息泵——M2/M3 挂死根因），按官方同款降级浮动
+        throw new ServiceError(ErrorCode.EmbedFailed, `窗口出现但不可手术（失效或挂起）: hwnd=${String(hwnd)}`)
+      }
       if (this.lastRect && isStageRectUsable(this.lastRect)) {
-        applyStageRect(hwnd, this.deps.win, this.lastRect)
+        applyStageRect(hwnd, this.deps.win, this.lastRect, this.deps.rects)
       }
       this.hwnd = hwnd
       this.mode = 'embedded'
@@ -136,19 +148,15 @@ export class EmbedController {
   dispose(): void {
     this.disposed = true
     this.stopChild('dispose')
+    this.deps.rects.dispose()
   }
 
   private applyRect(): void {
     const hwnd = this.hwnd
     if (this.mode !== 'embedded' || hwnd === null || !this.lastRect) return
     if (!isStageRectUsable(this.lastRect)) return
-    if (!user32.isLiveWindow(hwnd)) return // 窗口已死但 exit 事件尚未到达，交给 handleExit 复位
-    try {
-      applyStageRect(hwnd, this.deps.win, this.lastRect)
-    } catch (e) {
-      // 矩形重放失败不吞：记录后保留上次矩形，等下一次 resize/move 收敛
-      logger.warn('applyStageRect failed', String(e))
-    }
+    if (!user32.isLiveWindow(hwnd)) return // 窗口已死或挂起（挂起窗口手术会同步跨进程阻塞主泵——已挪 worker，主线程守卫保留为快路径）；交给 handleExit 复位
+    applyStageRect(hwnd, this.deps.win, this.lastRect, this.deps.rects)
   }
 
   private handleExit(pid: number, code: number | null): void {

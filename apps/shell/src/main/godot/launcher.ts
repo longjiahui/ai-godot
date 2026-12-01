@@ -59,23 +59,16 @@ export interface GodotLaunchOptions {
   embedParentHwnd?: number
 }
 
-/**
- * 启动 Godot 跑官方 demo；窗口尚未出现时 spawn 即返回，由收编管线轮询 HWND。
- * embedParentHwnd 给定时走官方 --wid 机制（游戏知情收编，与编辑器内嵌游戏同款）。
- */
-export function launchGodotDemo(
-  paths: GodotPaths,
-  opts: GodotLaunchOptions = {},
-  env: NodeJS.ProcessEnv = process.env
-): GodotLaunch {
+/** 内部共用 spawn：目录须含 project.godot；--wid 收编参数在此统一注入。 */
+function launchGodotDir(paths: GodotPaths, projectDir: string, opts: GodotLaunchOptions = {}, env: NodeJS.ProcessEnv = process.env): GodotLaunch {
   if (!existsSync(paths.exe)) {
     throw new ServiceError(ErrorCode.GodotSpawnFailed, `Godot 可执行文件不存在: ${paths.exe}`)
   }
-  if (!existsSync(path.join(paths.demoDir, 'project.godot'))) {
-    throw new ServiceError(ErrorCode.GodotSpawnFailed, `demo 项目不存在（缺 project.godot）: ${paths.demoDir}`)
+  if (!existsSync(path.join(projectDir, 'project.godot'))) {
+    throw new ServiceError(ErrorCode.GodotSpawnFailed, `项目不存在（缺 project.godot）: ${projectDir}`)
   }
 
-  const args = ['--path', paths.demoDir, ...resolveExtraArgs(env)]
+  const args = ['--path', projectDir, ...resolveExtraArgs(env)]
   if (opts.embedParentHwnd !== undefined && opts.embedParentHwnd !== 0) {
     args.push('--wid', String(opts.embedParentHwnd))
   }
@@ -94,6 +87,25 @@ export function launchGodotDemo(
   if (child.stdout) pipeLog(child.stdout, 'stdout')
   if (child.stderr) pipeLog(child.stderr, 'stderr')
 
-  logger.info('godot launched', { pid, exe: paths.exe, demo: paths.demoDir })
+  logger.info('godot launched', { pid, exe: paths.exe, dir: projectDir })
   return { pid, child }
+}
+
+/** 启动官方 demo（M0 回归路径）。 */
+export function launchGodotDemo(
+  paths: GodotPaths,
+  opts: GodotLaunchOptions = {},
+  env: NodeJS.ProcessEnv = process.env
+): GodotLaunch {
+  return launchGodotDir(paths, paths.demoDir, opts, env)
+}
+
+/** 项目感知试玩（M3）：从 gateway 注册表解析出的项目目录启动带渲染实例。 */
+export function launchGodotProject(
+  paths: GodotPaths,
+  projectPath: string,
+  opts: GodotLaunchOptions = {},
+  env: NodeJS.ProcessEnv = process.env
+): GodotLaunch {
+  return launchGodotDir(paths, projectPath, opts, env)
 }

@@ -5,7 +5,7 @@
  * RuntimeAdapter → primitives 渲染（隔离层收敛在 ../runtime.ts 与本目录）。
  * 事件流订阅（main → renderer）驱动折叠状态机；每次事件后 sync() 推送 adapter 快照。
  */
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   AuiProvider,
   MessagePrimitiveParts,
@@ -17,11 +17,11 @@ import {
   ComposerPrimitiveCancel
 } from '@assistant-ui/vue'
 import type { ChatEvent } from '../../../../shared/ipc'
-import { applyChatEvent, appendUserMessage, createChatProjection } from '../projection'
+import { applyChatEvent, appendUserMessage } from '../projection'
+import { chatStore as state } from '../store'
 import { buildAuiConfig, createChatRuntime } from '../runtime'
 import ToolCard from './ToolCard.vue'
 
-const state = reactive(createChatProjection())
 const chatError = ref<string | null>(null)
 
 const { runtime, sync } = createChatRuntime(state, {

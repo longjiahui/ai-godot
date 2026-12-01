@@ -8,11 +8,52 @@
  * 连接级 session：请求头 x-anfogame-session 携带已存在的 session id（缺省记账为无归属）。
  */
 
-import { Hono } from 'hono'
-import { getSession, listSessions, queryCalls } from '../db/repos'
-import { err, ok, ErrorCode, type Envelope } from '../errors'
+import { Hono, type Context } from 'hono'
+import type { ZodType } from 'zod'
+import {
+  beginSession,
+  createChatThread,
+  deleteChatThread,
+  getSession,
+  getChatThread,
+  listChatThreads,
+  listSessions,
+  queryCalls,
+  renameChatThread,
+  saveChatThreadSnapshot
+} from '../db/repos'
+import { err, ok, ErrorCode, describeError, isGatewayError, type Envelope } from '../errors'
 import { constantTimeEquals } from '../godotai/handshake'
+import {
+  chatThreadCreateBody,
+  chatThreadRenameBody,
+  chatThreadSnapshotBody,
+  type ChatThreadDetailDto,
+  type ChatThreadListDto,
+  type ChatThreadMetaDto
+} from './api'
 import type { Runtime } from '../runtime'
+import type { ChatThreadRow } from '../db/schema'
+import { logger } from '../logger'
+
+/** chat thread 行 → 元数据 DTO（剥快照）。 */
+function toMetaDto(row: ChatThreadRow): ChatThreadMetaDto {
+  return { id: row.id, sessionId: row.sessionId, title: row.title, createdAt: row.createdAt, updatedAt: row.updatedAt }
+}
+
+/** chat thread 行 → 详情 DTO（快照 JSON 解析；坏快照 fail-fast 不静默回 null）。 */
+function toDetailDto(row: ChatThreadRow): ChatThreadDetailDto {
+  return { ...toMetaDto(row), snapshot: parseSnapshot(row) }
+}
+
+function parseSnapshot(row: ChatThreadRow): ChatThreadDetailDto['snapshot'] {
+  if (row.snapshot === null) return null
+  try {
+    return JSON.parse(row.snapshot) as ChatThreadDetailDto['snapshot']
+  } catch (e) {
+    throw new Error(`chat 会话快照损坏（id=${row.id}）: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
 
 function bearer(req: Request): string | null {
   const h = req.headers.get('authorization')
@@ -26,6 +67,14 @@ const MAX_LIMIT = 500
 export function buildApp(runtime: Runtime): Hono {
   const app = new Hono()
   const { cfg, db, registry, supervisor } = runtime
+
+  // 全局错误映射（路由薄 + 错误风格唯一）：业务错误（GatewayError）= 200 + 错误信封；
+  // 非业务错误 = 500 E_INTERNAL 信封（不吞栈：日志留痕）。
+  app.onError((e, c) => {
+    if (isGatewayError(e)) return c.json(err(e.code, describeError(e).message))
+    logger.error('unhandled http error', { path: c.req.path, error: e instanceof Error ? e.stack : String(e) })
+    return c.json(err(ErrorCode.Internal, e instanceof Error ? e.message : String(e)), 500)
+  })
 
   const gatewayTokenGuard = async (c: Parameters<Parameters<Hono['use']>[1]>[0], next: () => Promise<void>): Promise<Response | void> => {
     const token = bearer(c.req.raw)
@@ -52,6 +101,8 @@ export function buildApp(runtime: Runtime): Hono {
   app.use('/tools/*', gatewayTokenGuard)
   app.use('/audit', gatewayTokenGuard)
   app.use('/sessions', gatewayTokenGuard)
+  app.use('/chat-threads', gatewayTokenGuard)
+  app.use('/chat-threads/*', gatewayTokenGuard)
 
   // 工具目录
   app.get('/tools', (c) => c.json(ok(registry.list())))
@@ -110,7 +161,84 @@ export function buildApp(runtime: Runtime): Hono {
     return c.json(ok({ rows: listSessions(db, limit) }))
   })
 
+  /* ----------------------- chat threads（壳内 chat 会话，M3） ----------------------- */
+
+  // 新建会话：1:1 begin 一个 gateway session（记账归属，source=http / agent=shell-chat）
+  app.post('/chat-threads', async (c) => {
+    const body = await readJsonBody(c, chatThreadCreateBody)
+    if (!body.ok) return body.response
+    const row = createChatThread(db, {
+      title: body.data.title ?? '新会话',
+      sessionId: beginSession(db, 'http', 'shell-chat').id
+    })
+    return c.json(ok(toMetaDto(row)) satisfies Envelope<ChatThreadMetaDto>)
+  })
+
+  // 会话列表（按 updated_at 降序；不含快照）
+  app.get('/chat-threads', (c) => {
+    return c.json(ok({ threads: listChatThreads(db).map(toMetaDto) }) satisfies Envelope<ChatThreadListDto>)
+  })
+
+  // 会话详情（含快照）
+  app.get('/chat-threads/:id', (c) => {
+    return c.json(ok(toDetailDto(getChatThread(db, c.req.param('id')))) satisfies Envelope<ChatThreadDetailDto>)
+  })
+
+  // 覆盖式保存快照（run 终态整体覆盖）；可同时改标题
+  app.put('/chat-threads/:id/snapshot', async (c) => {
+    const id = c.req.param('id')
+    const body = await readJsonBody(c, chatThreadSnapshotBody)
+    if (!body.ok) return body.response
+    const raw = body.data.snapshot
+    const text = raw === undefined || raw === null ? null : JSON.stringify(raw)
+    const row = saveChatThreadSnapshot(db, id, text)
+    return c.json(ok(toMetaDto(row)) satisfies Envelope<ChatThreadMetaDto>)
+  })
+
+  // 重命名
+  app.patch('/chat-threads/:id', async (c) => {
+    const body = await readJsonBody(c, chatThreadRenameBody)
+    if (!body.ok) return body.response
+    const row = renameChatThread(db, c.req.param('id'), body.data.title)
+    return c.json(ok(toMetaDto(row)) satisfies Envelope<ChatThreadMetaDto>)
+  })
+
+  // 删除会话（session 行保留——记账历史不随删除丢失）
+  app.delete('/chat-threads/:id', (c) => {
+    deleteChatThread(db, c.req.param('id'))
+    return c.json(ok(null) satisfies Envelope<null>)
+  })
+
   return app
+}
+
+/** JSON body 读取 + zod 校验统一包装：业务错误以 200 + 错误信封返回（与工具面同风格）。 */
+async function readJsonBody<T>(
+  c: Context,
+  schema: ZodType<T>
+): Promise<{ ok: true; data: T } | { ok: false; response: Response }> {
+  const text = await c.req.text()
+  let raw: unknown = {}
+  if (text.trim() !== '') {
+    try {
+      raw = JSON.parse(text) as unknown
+    } catch (e) {
+      return {
+        ok: false,
+        response: c.json(err(ErrorCode.BadRequest, `请求体不是合法 JSON: ${e instanceof Error ? e.message : String(e)}`))
+      }
+    }
+  }
+  const parsed = schema.safeParse(raw)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const path = issue !== undefined && issue.path.length > 0 ? issue.path.map(String).join('.') : ''
+    return {
+      ok: false,
+      response: c.json(err(ErrorCode.BadRequest, `请求体校验失败${path !== '' ? `（${path}）` : ''}: ${JSON.stringify(issue)}`))
+    }
+  }
+  return { ok: true, data: parsed.data }
 }
 
 function clampInt(raw: string | undefined, fallback: number): number {

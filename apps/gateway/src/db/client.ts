@@ -41,6 +41,15 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_ts ON tool_calls (ts);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_session ON tool_calls (session_id);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_tool ON tool_calls (tool);
 CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions (project_id);
+CREATE TABLE IF NOT EXISTS chat_threads (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  snapshot TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_threads_updated ON chat_threads (updated_at);
 `
 
 export interface GatewayDb {

@@ -263,13 +263,15 @@ function rejectFrame(closeCode: 1008 | 4002 | 4003, why: string): never {
 
 export interface AuthHello {
   type: 'auth_hello'
-  protocol_version: number
+  // 收紧为字面量：与 asyncapi.yml 契约生成物一致（parse 强制 === 2；ws-contract-lock.ts AssertEqual 锁）
+  protocol_version: 2
   client_nonce: string
 }
 
 export interface AuthResponse {
   type: 'auth_response'
-  protocol_version: number
+  // 收紧为字面量：同上（parse 强制 === 2）
+  protocol_version: 2
   client_nonce: string
   server_nonce: string
   client_proof: string
@@ -277,7 +279,8 @@ export interface AuthResponse {
   godot_version: string
   project_path: string
   plugin_version: string
-  readiness: string
+  // 收紧为枚举：parse 强制 READINESS_VALUES 成员（与契约 Readiness 一致）
+  readiness: 'ready' | 'importing' | 'playing' | 'no_scene'
   editor_pid: number
   server_launch_mode: string
 }
