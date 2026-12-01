@@ -296,7 +296,9 @@ export class LiveSession {
     }
     const obj = parsed as Record<string, unknown>
     if (obj['type'] === 'event') {
-      logger.info('godot-ai event', { event: obj['event'], data: obj['data'] })
+      // debug 级：插件事件含 readiness_changed（编辑器每次文件系统扫描都翻转 importing→ready），
+      // info 回显即日志刷屏（上游 #626 同款结论：ring-buffer only）。异常路径另有专门日志。
+      logger.debug('godot-ai event', { event: obj['event'], data: obj['data'] })
       return
     }
     const requestId = obj['request_id']
@@ -313,6 +315,9 @@ export class LiveSession {
     clearTimeout(pending.timer)
     const resp = parsed as unknown as CommandResponse
     const readiness = typeof resp.readiness === 'string' ? resp.readiness : (this.readiness ?? 'ready')
+    // 回写快照：命令响应恒携带信封级 readiness（插件 dispatcher 盖章），这是握手后唯一的状态源；
+    // 不回写则 snapshot()/editor_status 恒显示握手时的陈旧值（实测 editor_start 返回已完成仍显 importing）
+    if (typeof resp.readiness === 'string') this.readiness = resp.readiness
     if (resp.status !== 'ok') {
       const err = resp.error
       const code = err?.code ?? 'INTERNAL_ERROR'

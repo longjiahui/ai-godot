@@ -49,9 +49,26 @@ function pipeLog(stream: NodeJS.ReadableStream, kind: 'stdout' | 'stderr', tail:
     if (text === '') return
     const clipped = text.length > MAX_LOG_LINE ? `${text.slice(0, MAX_LOG_LINE)}…` : text
     tail.value = `${tail.value}\n${clipped}`.slice(-MAX_LOG_LINE * 2)
-    if (kind === 'stdout') logger.info(`[gateway] ${clipped}`)
-    else logger.warn(`[gateway] ${clipped}`)
+    logGatewayLine(clipped, kind === 'stderr' ? 'warn' : 'info')
   })
+}
+
+/**
+ * gateway 日志行分流：gateway logger 输出 JSON lines（含 level 字段），且全部走 stderr
+ * （其硬约束：stdout 是 MCP stdio 协议通道）。stderr ≠ warn——按 level 字段还原真实级别；
+ * 非 JSON 行（bun 运行时原始 stderr 输出）按来源流回落，不静默吞。
+ */
+function logGatewayLine(text: string, fallback: 'info' | 'warn'): void {
+  try {
+    const level = (JSON.parse(text) as { level?: unknown })['level']
+    if (level === 'error') return logger.error(`[gateway] ${text}`)
+    if (level === 'warn') return logger.warn(`[gateway] ${text}`)
+    if (level === 'info' || level === 'debug') return logger.info(`[gateway] ${text}`)
+  } catch {
+    // 非 JSON：回落到按流分级
+  }
+  if (fallback === 'warn') logger.warn(`[gateway] ${text}`)
+  else logger.info(`[gateway] ${text}`)
 }
 
 /** 解析 bun 可执行文件：显式 env → PATH 逐目录扫描 → 已知安装位置（fnm 全局 / 官方 ~/.bun）。

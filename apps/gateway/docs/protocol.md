@@ -111,6 +111,8 @@ Pydantic 模型 `CommandRequest`（`src/godot_ai/protocol/envelope.py:63-68`）�
 
 `{"type":"event","event":<name>,"data":{...}}`（`connection.gd:914-915`）。已知事件：`scene_changed`、`play_state_changed`、`readiness_changed`（`connection.gd:1117-1142`）、`custom_tools_changed`（`plugin.gd:1910-1931`）、`plugin_event`、`telemetry_opt_out`（`websocket.py:727-811`）。运行时状态不进握手信封（`docs/plugin-architecture.md:602`）。
 
+**readiness_changed 频度（实机坑，2026-12-02）**：`readiness` 每帧边沿检测 `EditorFileSystem.is_scanning()`（`connection.gd:1106-1142`，get_readiness）；编辑器**每次文件系统扫描都会翻转 importing→ready**（上游 #626 已知，插件侧控制台回显为 ring-buffer only）。扫描调度源之一是 EditorSetting `interface/editor/behavior/import_resources_when_unfocused`：开启后编辑器失焦期间每 ~0.5s `scan_changes()` 一次（godotengine/godot#94188「每秒两次轮询」；默认关闭，原提交 ed54096）——**headless 编辑器永远失焦，该轮询永久运行**，实测产生 ~497ms 周期的 readiness_changed 事件对（空闲 30s 约 60 条）。该设置无 env/CLI 覆盖（未知 CLI 参数被引擎静默忽略），gateway 的对策是 spawn 编辑器时**隔离 APPDATA** 到 `%LOCALAPPDATA%\anfogame\editor-data\<projectId>` 并从全局 editor_settings 复制补丁副本强制该键为 false（`supervisor.ts::prepareIsolatedEditorData`，见 supervisor 头注释）；gateway 侧对事件帧只记 debug 日志（`session.ts`），不作为 info 级可观测面。
+
 ### 2.6 Deferred 响应
 
 长耗时命令（游戏截图、game_eval、`run_project` 等）处理器返回 `{"_deferred": true}` 哨兵，`tick()` 不自动回包；回包由 `send_deferred_response(request_id, payload)` 推送并补 `status/readiness`（`connection.gd:921-940`；`dispatcher.gd:246,298-307`）。超时表 `DEFERRED_TIMEOUT_MS_BY_COMMAND`（`dispatcher.gd:35-51`，如 `take_screenshot` 30s、`run_project` 6s、`scan_filesystem` 30s），默认 4500ms；超时回 `DEFERRED_TIMEOUT`（`dispatcher.gd:462-494`）。**gateway 必须按 request_id 维护 pending 表并在超时后作废。**
