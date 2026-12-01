@@ -11,7 +11,7 @@ import { beginSession, endSession, getProject, type ProjectRow } from './db/repo
 import { setLogLevel, logger } from './logger'
 import { EditorSupervisor } from './editor/supervisor'
 import { ToolRegistry, type ToolContext } from './tools/registry'
-import { registerProjectTools } from './tools/definitions'
+import { registerCoreTools } from './tools/definitions'
 import { registerEditorTools } from './tools/editor'
 
 export interface Runtime {
@@ -19,6 +19,8 @@ export interface Runtime {
   db: GatewayDb
   registry: ToolRegistry
   supervisor: EditorSupervisor
+  /** 全局选中项目（壳经 PUT /selected-project 推送；内存态，gateway 重启丢失由壳重推）。projectId 缺省解析的事实源 */
+  selectedProjectId: string | null
   getProject(projectId: string): ProjectRow | undefined
   beginSession(source: ToolContext['source'], agent: string | null): string
   endSession(sessionId: string): void
@@ -40,17 +42,18 @@ export function buildRuntime(cfgOverride?: Partial<GatewayConfig>): Runtime {
     db,
     registry,
     supervisor,
+    selectedProjectId: null,
     getProject: (projectId) => getProject(db, projectId),
     beginSession: (source, agent) => beginSession(db, source, agent).id,
     endSession: (sessionId) => endSession(db, sessionId),
-    toolContext: (sessionId, source) => ({ cfg, db, sessionId, source }),
+    toolContext: (sessionId, source) => ({ cfg, db, sessionId, source, selectedProjectId: runtime.selectedProjectId }),
     close: () => {
       supervisor.dispose()
       db.close()
     }
   }
 
-  registerProjectTools(registry)
+  registerCoreTools(registry)
   registerEditorTools(registry, runtime)
 
   logger.info('gateway runtime built', {

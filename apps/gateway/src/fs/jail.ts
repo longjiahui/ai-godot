@@ -11,7 +11,7 @@ import { ErrorCode, GatewayError } from '../errors'
 /**
  * resolve 后 realpath 规范化。目标不存在时：对最深存在祖先 realpath、其余缺失段原样拼接
  * （缺失段已经过 resolve 归一，不再含 `..`；调用方约定新建目标的父级链路中仅尾部缺失，
- * 如 project_create / test_run 的脚本文件——更深的中间段缺失同样被逐级上溯正确处理）。
+ * 如模板项目创建 / test_run 的脚本文件——更深的中间段缺失同样被逐级上溯正确处理）。
  */
 function canonicalize(p: string): string {
   const resolved = path.resolve(p)

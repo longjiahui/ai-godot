@@ -3,10 +3,11 @@
  * op 契约 SSOT = vendored 上游命令注册表（vendor/godot-ai plugin.gd / docs/TOOLS.md），本文件不复制清单。
  */
 
-import { ErrorCode, GatewayError } from '../errors'
+import { getProject } from '../db/repos'
 import type { Runtime } from '../runtime'
 import { TOOL_DESCRIPTIONS, editorCallArgs, emptyArgs, projectIdArgs, type EditorCallArgs, type ProjectIdArgs } from './schemas'
-import type { ToolRegistry } from './registry'
+import { projectScopeFrom, resolveToolProjectId } from './project-scope'
+import type { ToolContext, ToolRegistry } from './registry'
 
 /**
  * 长耗时（deferred）命令的响应腿超时表：取上游插件侧 deferred 预算加裕量
@@ -34,8 +35,9 @@ export function registerEditorTools(registry: ToolRegistry, runtime: Runtime): v
     name: 'editor_start',
     description: TOOL_DESCRIPTIONS.editor_start,
     inputSchema: projectIdArgs,
-    async run(_ctx, args: ProjectIdArgs) {
-      const project = getProjectRow(runtime, args.projectId)
+    projectIdFrom: projectScopeFrom,
+    async run(ctx: ToolContext, args: ProjectIdArgs) {
+      const project = getProject(ctx.db, resolveToolProjectId(ctx, args.projectId))
       return runtime.supervisor.start(project)
     }
   })
@@ -68,10 +70,4 @@ export function registerEditorTools(registry: ToolRegistry, runtime: Runtime): v
       return runtime.supervisor.call(args.command, args.params ?? {}, timeoutMs)
     }
   })
-}
-
-function getProjectRow(runtime: Runtime, projectId: string) {
-  const row = runtime.getProject(projectId)
-  if (row === undefined) throw new GatewayError(ErrorCode.ProjectNotFound, `项目不存在: ${projectId}`)
-  return row
 }

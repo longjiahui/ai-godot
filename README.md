@@ -40,17 +40,15 @@ pnpm test           # 单测（shell vitest + gateway bun test）
 
 ## gateway（M1）
 
-聚合工具面唯一入口：项目实体 / session 记账 / test_run / headless 看护 / godot-ai TS 翻译层。机制见 [docs/DESIGN.md](docs/DESIGN.md)；TS 协议规格见 [apps/gateway/docs/protocol.md](apps/gateway/docs/protocol.md)。
+聚合工具面唯一入口：session 记账 / test_run / headless 看护 / godot-ai TS 翻译层；项目管理面（/projects，壳专用）与全局选中项目通道（/selected-project）同在 HTTP 面上。机制见 [docs/DESIGN.md](docs/DESIGN.md)；TS 协议规格见 [apps/gateway/docs/protocol.md](apps/gateway/docs/protocol.md)。
 
 | 工具 | 说明 |
 |---|---|
-| `project_create` | minimal-2d 模板 → 注入 godot-ai 插件 → import + boot 冒烟 → 入库 |
-| `project_list` / `project_info` | 项目实体查询 |
-| `test_run` | headless 跑项目内置测试（退出码 + TESTS 摘要双重判定） |
-| `editor_start` / `editor_stop` / `editor_status` | headless 编辑器看护生命周期 |
+| `test_run` | headless 跑项目内置测试（退出码 + TESTS 摘要双重判定；projectId 缺省 = 全局选中项目） |
+| `editor_start` / `editor_stop` / `editor_status` | headless 编辑器看护生命周期（editor_start 同上缺省语义） |
 | `editor_call` | godot-ai 插件命令通用翻译（契约 SSOT = 上游 docs/TOOLS.md） |
 
-HTTP 面鉴权 fail-closed：未设 `ANFOGAME_GATEWAY_TOKEN` 时除 `/health`、`/godot-ai/status` 外全部 401。端口默认 8000（HTTP）/ 9500（WS listener），必须与插件 EditorSetting `godot_ai/http_port` / `godot_ai/ws_port` 一致。
+项目实体管理（创建三模式：minimal-2d 模板 / 空项目 / 登记已有目录；编辑 / 归档 / 删除）走 `/projects` HTTP 面，壳专用（MCP 工具面已不含 project_*，外部 agent 在壳注册的项目上迭代）。HTTP 面鉴权 fail-closed：未设 `ANFOGAME_GATEWAY_TOKEN` 时除 `/health`、`/godot-ai/status` 外全部 401。端口默认 8000（HTTP）/ 9500（WS listener），必须与插件 EditorSetting `godot_ai/http_port` / `godot_ai/ws_port` 一致。
 
 ## 壳（M0）
 

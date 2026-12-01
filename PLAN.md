@@ -61,7 +61,7 @@ Electron 壳：原生窗口收编 · chat 面板 · 项目管理 UI（gateway �
 |---|---|---|---|
 | **M0 预览风险门** | Electron 壳骨架；Win32 最小闭环：pid → HWND → 去边框 → `SetParent` → 占位 div 矩形同步；被收编进程用 stock Godot 跑官方 demo（不依赖 gateway） | 壳内实机试玩、键盘鼠标原生直达、任务栏无独立窗 | 官方同款降级 = 浮动窗口；**不回退帧流** |
 | **M1 gateway 地基** | 重新 vendor godot-ai（锁版本 + 哈希）；Bun gateway：headless 看护、TS MCP 面、聚合唯一入口 + 审计、项目实体 + SQLite + session 记账、`test_run`；1 个最小 2D 模板（可运行 + 含测试） | 模板 → 产出可运行游戏；`test_run` 通过；审计可查 | TS 翻译层与上游协议冲突 → 锁版本 + MIT vendored patch 兜底 |
-| **M2 外部 agent 全程** | 外部编码 agent 经聚合 MCP：`project_create` → 模板 → 多轮迭代 → `test_run` 自证 → git 提交，全程不经壳 | 分阶段产出可玩 2D 游戏（可运行、可玩、测试过） | —— |
+| **M2 外部 agent 全程** | 外部编码 agent 经聚合 MCP 在**壳注册的项目**上：多轮迭代（`editor_start`/`editor_call`，projectId 缺省 = 壳推送的全局选中项目）→ `test_run` 自证 → git 提交（项目创建/登记归壳 `/projects` 面，2026-12-02 收敛） | 在既有项目上分阶段产出可玩 2D 游戏（可运行、可玩、测试过） | —— |
 | **M3 壳整合** | chat 面板经 Cline SDK 轻量 `Agent` 驱动聚合工具面（provider 抽象由 `@cline/llms` 承担，直连 MiniMax CN；选型、路径与机制见 [clineSDK.md](docs/clineSDK.md)），chat UI 由 assistant-ui Vue 绑定承载（RuntimeAdapter external-store；选型与机制见 [assistant-ui/vue.md](docs/assistant-ui/vue.md)）；项目管理 UI；M0 收编 POC 升级为项目感知的试玩。**前置门：clineSDK.md P0 冒烟通过（含 assistant-ui 渲染层增量冒烟）** | 无外部 agent，纯壳内从建项目走到试玩；外部 agent 路径回归无损 | P0 冒烟不过 → 回退自研 provider 抽象（MiniMax CN 适配器）与自研 Vue chat 组件，不影响 M1/M2 |
 
 ## 5. 边界（当前）

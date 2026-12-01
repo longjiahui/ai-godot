@@ -18,22 +18,34 @@ export const IPC = {
   chatAbort: 'chat:abort',
   /** send：main → renderer，chat 事件流（ChatEvent） */
   chatEvents: 'chat:events',
-  /** invoke：列出 chat 会话（thread）元数据（不含消息） */
+  /** invoke：列出 chat 会话（thread）元数据（不含消息）；载荷可选 {projectId} 按项目过滤 */
   chatThreadsList: 'chat:threads:list',
-  /** invoke：新建 chat 会话；载荷可选 {title} */
+  /** invoke：新建 chat 会话；载荷 {projectId, title?}（恒项目绑定） */
   chatThreadsNew: 'chat:threads:new',
+  /** invoke：归档 chat 会话（软删标记）；载荷 {threadId} */
+  chatThreadsArchive: 'chat:threads:archive',
   /** invoke：切换到指定会话；载荷 {threadId}；返回会话元数据 + 快照投影消息 */
   chatThreadsSelect: 'chat:threads:select',
   /** invoke：重命名会话；载荷 {threadId, title} */
   chatThreadsRename: 'chat:threads:rename',
   /** invoke：删除会话；载荷 {threadId} */
   chatThreadsDelete: 'chat:threads:delete',
-  /** invoke：列出 gateway 注册的项目 */
+  /** invoke：列出 gateway 注册的活跃项目 */
   projectList: 'project:list',
-  /** invoke：从模板建项目；载荷 {name, path?} */
+  /** invoke：设置全局选中项目（null = 清除）；main 推送 gateway 并返回生效选中 */
+  projectSelect: 'project:select',
+  /** invoke：三模式创建项目（template/empty/register，判别载荷） */
   projectCreate: 'project:create',
+  /** invoke：更新项目（name/description；path 恒不可改）；载荷 {projectId, name?, description?(null=清空)} */
+  projectUpdate: 'project:update',
+  /** invoke：归档项目（软删标记，不级联）；载荷 {projectId} */
+  projectArchive: 'project:archive',
+  /** invoke：登记预检（只读）；载荷 {dir} */
+  projectRegisterPrecheck: 'project:register-precheck',
   /** invoke：跑项目 headless 测试；载荷 {projectId} */
-  projectTestRun: 'project:test-run'
+  projectTestRun: 'project:test-run',
+  /** invoke：原生目录选择（Electron showOpenDialog openDirectory+createDirectory）；返回绝对路径或 null */
+  dialogPickDirectory: 'dialog:pick-directory'
 } as const
 
 /** 占位 div 矩形（renderer 内容区坐标，CSS px == DIP，zoomFactor 恒为 1）。 */
@@ -177,11 +189,12 @@ export function isChatSendPayload(v: unknown): v is { text: string } {
   return typeof (v as Record<string, unknown>)['text'] === 'string'
 }
 
-/* ============================== chat 会话（thread，M3） ============================== */
+/* ============================== chat 会话（thread） ============================== */
 
-/** chat 会话元数据（列表面；不含消息与快照）。createdAt/updatedAt 为 ISO 字符串。 */
+/** chat 会话元数据（列表面；不含消息与快照）。createdAt/updatedAt 为 ISO 字符串；恒项目绑定。 */
 export interface ChatThreadMeta {
   id: string
+  projectId: string
   title: string
   createdAt: string
   updatedAt: string
@@ -193,12 +206,21 @@ export interface ChatThreadPayload {
   messages: ChatMessage[]
 }
 
-/** 载荷守卫：{title?}（title 可省略或空串 → main 取默认标题）。 */
-export function isThreadCreatePayload(v: unknown): v is { title?: string } {
+/** 载荷守卫：{projectId, title?}（projectId 必填——thread 恒项目绑定；title 可省略或空串 → main 取默认标题）。 */
+export function isThreadCreatePayload(v: unknown): v is { projectId: string; title?: string } {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  if (typeof r['projectId'] !== 'string' || r['projectId'] === '') return false
+  const t = r['title']
+  return t === undefined || typeof t === 'string'
+}
+
+/** 载荷守卫：{projectId?}（按项目过滤会话列表）。 */
+export function isThreadListPayload(v: unknown): v is { projectId?: string } {
   if (v === undefined || v === null) return true
   if (typeof v !== 'object') return false
-  const t = (v as Record<string, unknown>)['title']
-  return t === undefined || typeof t === 'string'
+  const p = (v as Record<string, unknown>)['projectId']
+  return p === undefined || typeof p === 'string'
 }
 
 /** 载荷守卫：{threadId}。 */
@@ -214,23 +236,44 @@ export function isThreadRenamePayload(v: unknown): v is { threadId: string; titl
   return typeof r['threadId'] === 'string' && typeof r['title'] === 'string' && r['title'] !== ''
 }
 
-/* ============================== 项目管理（M3） ============================== */
+/* ============================== 项目管理 ============================== */
 
 /** 项目实体投影（与 gateway ProjectRow 同构；IPC 面的展示 SSOT）。 */
 export interface ProjectInfo {
   id: string
   name: string
+  /** 展示描述；null = 未填写（PATCH null = 清空） */
+  description: string | null
   path: string
   createdAt: string
   lastOpenedAt: string
+  /** 归档时间；null = 活跃 */
+  archivedAt: string | null
 }
 
-/** project_create 返回：项目实体 + 模板落地的耗时与文件数（UI 展示用）。 */
-export interface ProjectCreateResult {
-  project: ProjectInfo
-  importMs: number
-  smokeMs: number
-  filesCopied: number
+/** 三模式创建载荷（判别 union，与 gateway ProjectCreateBody 同构）。 */
+export type ProjectCreatePayload =
+  | { mode: 'template'; name: string; description?: string; dir: string; template: 'minimal-2d' }
+  | { mode: 'empty'; name: string; description?: string; dir: string }
+  | { mode: 'register'; name?: string; description?: string; dir: string; injectPlugin: boolean }
+
+/** 创建返回（判别 union）：created 含落地耗时；registered 零复制。 */
+export type ProjectCreateOutcome =
+  | { kind: 'created'; project: ProjectInfo; importMs: number; smokeMs: number | null; filesCopied: number }
+  | { kind: 'registered'; project: ProjectInfo }
+
+/** 更新载荷：PATCH 语义（缺省 = 不动；description null = 清空；path 恒不可改）。 */
+export interface ProjectUpdatePayload {
+  projectId: string
+  name?: string
+  description?: string | null
+}
+
+/** 登记预检结果（只读探测）。 */
+export interface ProjectPrecheck {
+  valid: boolean
+  hasProjectGodot: boolean
+  hasPlugin: boolean
 }
 
 /** test_run 返回（失败时 gateway 抛 E_TEST_FAILED 业务错误，含输出尾迹）。 */
@@ -256,13 +299,48 @@ export function isEmbedPayload(v: unknown): v is EmbedPayload {
   return p === undefined || typeof p === 'string'
 }
 
-/** 载荷守卫：{name, path?}（name 必须非空；path 可省略或空串 → gateway 缺省根）。 */
-export function isProjectCreatePayload(v: unknown): v is { name: string; path?: string } {
+/** 载荷守卫：全局选中 {projectId: string|null}。 */
+export function isProjectSelectPayload(v: unknown): v is { projectId: string | null } {
+  if (typeof v !== 'object' || v === null) return false
+  const p = (v as Record<string, unknown>)['projectId']
+  return p === null || (typeof p === 'string' && p !== '')
+}
+
+/** 载荷守卫：三模式创建体（判别）。 */
+export function isProjectCreatePayload(v: unknown): v is ProjectCreatePayload {
   if (typeof v !== 'object' || v === null) return false
   const r = v as Record<string, unknown>
-  if (typeof r['name'] !== 'string' || r['name'] === '') return false
-  const p = r['path']
-  return p === undefined || typeof p === 'string'
+  const dirOk = typeof r['dir'] === 'string' && r['dir'] !== ''
+  const descOk = r['description'] === undefined || typeof r['description'] === 'string'
+  if (!descOk) return false
+  if (r['mode'] === 'template') {
+    return typeof r['name'] === 'string' && r['name'] !== '' && dirOk && r['template'] === 'minimal-2d'
+  }
+  if (r['mode'] === 'empty') {
+    return typeof r['name'] === 'string' && r['name'] !== '' && dirOk
+  }
+  if (r['mode'] === 'register') {
+    const nameOk = r['name'] === undefined || (typeof r['name'] === 'string' && r['name'] !== '')
+    return nameOk && dirOk && typeof r['injectPlugin'] === 'boolean'
+  }
+  return false
+}
+
+/** 载荷守卫：项目更新 {projectId, name?, description?}（至少一项可变字段）。 */
+export function isProjectUpdatePayload(v: unknown): v is ProjectUpdatePayload {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  if (typeof r['projectId'] !== 'string' || r['projectId'] === '') return false
+  const nameOk = r['name'] === undefined || (typeof r['name'] === 'string' && r['name'] !== '')
+  const descOk = r['description'] === undefined || r['description'] === null || typeof r['description'] === 'string'
+  const hasAny = r['name'] !== undefined || r['description'] !== undefined
+  return nameOk && descOk && hasAny
+}
+
+/** 载荷守卫：登记预检 {dir}。 */
+export function isProjectPrecheckPayload(v: unknown): v is { dir: string } {
+  if (typeof v !== 'object' || v === null) return false
+  return typeof (v as Record<string, unknown>)['dir'] === 'string' && (v as Record<string, unknown>)['dir'] !== ''
 }
 
 /** 载荷守卫：{projectId}。 */

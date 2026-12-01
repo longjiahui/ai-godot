@@ -11,7 +11,7 @@ export interface GatewayConfig {
   repoRoot: string
   /** stock Godot 二进制绝对路径 */
   godotExe: string
-  /** vendored godot-ai 插件目录（addons/godot_ai，project_create 复制源） */
+  /** vendored godot-ai 插件目录（addons/godot_ai，项目创建/登记注入源） */
   vendorPluginDir: string
   /** 项目模板目录 */
   templatesDir: string

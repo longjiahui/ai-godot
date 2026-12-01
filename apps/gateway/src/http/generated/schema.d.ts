@@ -21,6 +21,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 项目列表（last_opened_at 降序；默认过滤已归档） */
+        get: operations["listProjects"];
+        put?: never;
+        /** 创建项目（三模式判别：模板 minimal-2d / 空项目 / 登记已有目录） */
+        post: operations["createProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/register-precheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 登记预检（只读：jail 校验 + project.godot / 插件探测，不改 fs） */
+        get: operations["precheckRegisterDir"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 项目详情（未知 id = 200 + E_PROJECT_NOT_FOUND 信封；含已归档） */
+        get: operations["getProject"];
+        put?: never;
+        post?: never;
+        /** 硬删除（级联硬删该项目全部 chat_threads；sessions 行悬挂保留——记账历史不丢）。契约层保留，壳 UI 无入口 */
+        delete: operations["deleteProject"];
+        options?: never;
+        head?: never;
+        /** 更新项目（name/description；path 恒不可改；description null = 清空） */
+        patch: operations["updateProject"];
+        trace?: never;
+    };
+    "/projects/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 归档项目（软删：置 archived_at；不级联；幂等） */
+        post: operations["archiveProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/selected-project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读全局选中项目（null = 未选中） */
+        get: operations["getSelectedProject"];
+        /** 设置全局选中项目（内存态；projectId 必须存在且未归档；null = 清除） */
+        put: operations["setSelectedProject"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tools": {
         parameters: {
             query?: never;
@@ -62,10 +151,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 会话列表（updated_at 降序；不含快照） */
+        /** 会话列表（updated_at 降序；默认过滤已归档；不含快照） */
         get: operations["listChatThreads"];
         put?: never;
-        /** 新建 chat 会话（1:1 begin 一个 gateway session 记账） */
+        /** 新建 chat 会话（恒项目绑定；1:1 begin 一个 gateway session 记账） */
         post: operations["createChatThread"];
         delete?: never;
         options?: never;
@@ -84,12 +173,12 @@ export interface paths {
         get: operations["getChatThread"];
         put?: never;
         post?: never;
-        /** 删除会话（session 行保留——记账历史不随删除丢失） */
+        /** 硬删除会话（session 行保留——记账历史不随删除丢失） */
         delete: operations["deleteChatThread"];
         options?: never;
         head?: never;
-        /** 重命名会话 */
-        patch: operations["renameChatThread"];
+        /** 会话补丁（title / archived 至少一项；archived=true 即归档软删） */
+        patch: operations["patchChatThread"];
         trace?: never;
     };
     "/chat-threads/{id}/snapshot": {
@@ -179,6 +268,33 @@ export interface components {
             c: 0;
             data: null;
         };
+        OkProjectInfo: {
+            /** @constant */
+            c: 0;
+            data: components["schemas"]["ProjectInfo"];
+        };
+        OkProjectList: {
+            /** @constant */
+            c: 0;
+            data: {
+                projects: components["schemas"]["ProjectInfo"][];
+            };
+        };
+        OkProjectCreateOutcome: {
+            /** @constant */
+            c: 0;
+            data: components["schemas"]["ProjectCreateOutcome"];
+        };
+        OkProjectPrecheck: {
+            /** @constant */
+            c: 0;
+            data: components["schemas"]["ProjectPrecheck"];
+        };
+        OkSelectedProject: {
+            /** @constant */
+            c: 0;
+            data: components["schemas"]["SelectedProject"];
+        };
         OkChatThreadMeta: {
             /** @constant */
             c: 0;
@@ -215,14 +331,89 @@ export interface components {
              * @description gateway 业务错误码（ErrorCode 全集）
              * @enum {string}
              */
-            c: "E_BAD_REQUEST" | "E_AUTH_REQUIRED" | "E_PROJECT_NOT_FOUND" | "E_CHAT_THREAD_NOT_FOUND" | "E_PROJECT_EXISTS" | "E_PROJECT_INVALID" | "E_PATH_ESCAPED" | "E_TEMPLATE_MISSING" | "E_VENDOR_MISSING" | "E_PORT_OCCUPIED" | "E_GODOT_MISSING" | "E_GODOT_SPAWN_FAILED" | "E_EDITOR_DOWN" | "E_TEST_FAILED" | "E_TIMEOUT" | "E_GODOT_AI" | "E_INTERNAL";
+            c: "E_BAD_REQUEST" | "E_AUTH_REQUIRED" | "E_PROJECT_NOT_FOUND" | "E_PROJECT_NOT_SELECTED" | "E_CHAT_THREAD_NOT_FOUND" | "E_PROJECT_EXISTS" | "E_PROJECT_INVALID" | "E_PATH_ESCAPED" | "E_TEMPLATE_MISSING" | "E_VENDOR_MISSING" | "E_PORT_OCCUPIED" | "E_GODOT_MISSING" | "E_GODOT_SPAWN_FAILED" | "E_EDITOR_DOWN" | "E_TEST_FAILED" | "E_TIMEOUT" | "E_GODOT_AI" | "E_INTERNAL";
             data: null;
             message: string;
+        };
+        /** @description 项目实体（gateway ProjectRow 同构；展示面 SSOT） */
+        ProjectInfo: {
+            id: string;
+            name: string;
+            /** @description 展示描述；null = 未填写 */
+            description: string | null;
+            /** @description 规范绝对路径（注册表 SSOT；恒不可改） */
+            path: string;
+            createdAt: string;
+            lastOpenedAt: string;
+            /** @description 归档时间；null = 活跃 */
+            archivedAt: string | null;
+        };
+        ProjectCreateOutcome: {
+            /** @constant */
+            kind: "created";
+            project: components["schemas"]["ProjectInfo"];
+            importMs: number;
+            /** @description boot 冒烟耗时；null = 该模式跳过冒烟（empty） */
+            smokeMs: number | null;
+            filesCopied: number;
+        } | {
+            /** @constant */
+            kind: "registered";
+            project: components["schemas"]["ProjectInfo"];
+        };
+        /** @description 登记预检（只读探测） */
+        ProjectPrecheck: {
+            /** @description 目录含 project.godot 且是目录 */
+            valid: boolean;
+            hasProjectGodot: boolean;
+            /** @description 已注入 godot-ai 插件 */
+            hasPlugin: boolean;
+        };
+        /** @description 全局选中项目（内存态；壳与 MCP 共享的操作目标上下文） */
+        SelectedProject: {
+            projectId: string | null;
+        };
+        ProjectCreateBody: {
+            /** @constant */
+            mode: "template";
+            name: string;
+            description?: string;
+            /** @description 目标目录绝对路径（可为新建空目录） */
+            dir: string;
+            /** @constant */
+            template: "minimal-2d";
+        } | {
+            /** @constant */
+            mode: "empty";
+            name: string;
+            description?: string;
+            /** @description 目标目录绝对路径（可为新建空目录） */
+            dir: string;
+        } | {
+            /** @constant */
+            mode: "register";
+            /** @description 缺省 = 目录名 */
+            name?: string;
+            description?: string;
+            /** @description 已有 Godot 项目目录绝对路径 */
+            dir: string;
+            /** @description 缺 godot-ai 插件时是否注入（壳 UI 须先经用户确认） */
+            injectPlugin: boolean;
+        };
+        ProjectPatchBody: {
+            name?: string;
+            /** @description null = 清空 */
+            description?: string | null;
+        };
+        SelectedProjectBody: {
+            projectId: string | null;
         };
         ChatThreadMeta: {
             id: string;
             /** @description 1:1 gateway session（记账归属；工具调用经 x-anfogame-session 关联） */
             sessionId: string;
+            /** @description 所属项目（恒绑定） */
+            projectId: string;
             title: string;
             /** @description ISO 时间戳 */
             createdAt: string;
@@ -243,9 +434,16 @@ export interface components {
         };
         ChatThreadCreateBody: {
             title?: string;
+            /** @description 所属项目（必须存在且未归档） */
+            projectId: string;
         };
-        ChatThreadRenameBody: {
-            title: string;
+        ChatThreadPatchBody: {
+            title?: string;
+            /**
+             * @description 归档（软删标记；无解除归档面）
+             * @enum {boolean}
+             */
+            archived?: true;
         };
         ChatThreadSnapshotBody: {
             snapshot: null | unknown;
@@ -273,29 +471,6 @@ export interface components {
             started_at: string;
             ended_at?: string | null;
         };
-        /** @description 项目实体（gateway ProjectRow 同构；工具 project_list/project_info 返回 data 内形状） */
-        ProjectInfo: {
-            id: string;
-            name: string;
-            /** @description 规范绝对路径（注册表 SSOT） */
-            path: string;
-            createdAt: string;
-            lastOpenedAt: string;
-        };
-        ProjectCreateResult: {
-            project: components["schemas"]["ProjectInfo"];
-            importMs: number;
-            smokeMs: number;
-            filesCopied: number;
-        };
-        TestRunResult: {
-            passed: number;
-            failed: number;
-            exitCode: number;
-            durationMs: number;
-            stdoutTail: string;
-            stderrTail: string;
-        };
     };
     responses: {
         /** @description 鉴权失败（fail-closed） */
@@ -309,6 +484,7 @@ export interface components {
         };
     };
     parameters: {
+        ProjectId: string;
         ChatThreadId: string;
     };
     requestBodies: never;
@@ -335,6 +511,221 @@ export interface operations {
                     "application/json": components["schemas"]["OkHealth"] | components["schemas"]["EnvelopeError"];
                 };
             };
+        };
+    };
+    listProjects: {
+        parameters: {
+            query?: {
+                /** @description 字面 true = 含已归档（管理面预留） */
+                includeArchived?: "true";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 项目实体列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkProjectList"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    createProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectCreateBody"];
+            };
+        };
+        responses: {
+            /** @description 创建/登记结果（判别 union） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkProjectCreateOutcome"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    precheckRegisterDir: {
+        parameters: {
+            query: {
+                /** @description 候选目录绝对路径 */
+                dir: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 预检结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkProjectPrecheck"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    getProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 项目实体 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkProjectInfo"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    deleteProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description data 恒为 null */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkNull"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    updateProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectPatchBody"];
+            };
+        };
+        responses: {
+            /** @description 更新后的项目实体 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkProjectInfo"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    archiveProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 归档后的项目实体 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkProjectInfo"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    getSelectedProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前选中 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkSelectedProject"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    setSelectedProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelectedProjectBody"];
+            };
+        };
+        responses: {
+            /** @description 生效后的选中值 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkSelectedProject"] | components["schemas"]["EnvelopeError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
     listTools: {
@@ -367,7 +758,7 @@ export interface operations {
             };
             path: {
                 /** @description 工具名（与 gateway schema SSOT 的 TOOL_NAMES 一致；壳侧 typecheck AssertEqual 锁定） */
-                name: "project_create" | "project_list" | "project_info" | "test_run" | "editor_start" | "editor_stop" | "editor_status" | "editor_call";
+                name: "test_run" | "editor_start" | "editor_stop" | "editor_status" | "editor_call";
             };
             cookie?: never;
         };
@@ -394,7 +785,12 @@ export interface operations {
     };
     listChatThreads: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 按项目过滤（侧栏按全局选中 reload 用） */
+                projectId?: string;
+                /** @description 字面 true = 含已归档（管理面预留） */
+                includeArchived?: "true";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -420,7 +816,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
                 "application/json": components["schemas"]["ChatThreadCreateBody"];
             };
@@ -484,7 +880,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
-    renameChatThread: {
+    patchChatThread: {
         parameters: {
             query?: never;
             header?: never;
@@ -495,7 +891,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ChatThreadRenameBody"];
+                "application/json": components["schemas"]["ChatThreadPatchBody"];
             };
         };
         responses: {

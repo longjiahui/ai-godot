@@ -1,7 +1,7 @@
 # minimal-2d · anfogame 最小 2D 模板
 
 最小可玩 2D 游戏（方向键 / WASD 移动方块吃金币，收齐显示 You Win），是
-`project_create` 工具的产出源头。`addons/godot_ai` 插件在创建时由 gateway
+gateway 项目创建（`POST /projects` mode=template）的产出源头。`addons/godot_ai` 插件在创建时由 gateway
 从 `vendor/godot-ai` 注入（本目录不携带插件字节，单一事实来源）。
 
 ## 结构

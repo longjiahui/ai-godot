@@ -64,7 +64,7 @@ describe('ToolRegistry 审计与错误归一', () => {
         throw new GatewayError(ErrorCode.EditorDown, '模拟失联')
       }
     })
-    const ctx = { cfg: {} as GatewayConfig, db, sessionId: null, source: 'http' as const }
+    const ctx = { cfg: {} as GatewayConfig, db, sessionId: null, source: 'http' as const, selectedProjectId: null }
 
     const okRec = await reg.execute(ctx, 'echo', { v: 'hi' })
     expect(okRec.ok).toBe(true)

@@ -34,16 +34,16 @@ describe('gateway 工具面 drift 契约', () => {
   })
 
   it('executor 结构化 outcome → isError 工具结果（成功透传 / 失败带 code+message）', async () => {
-    const okData = { projects: [] }
+    const okData = { passed: 1, failed: 0 }
     const tools = buildGatewayTools(async (name) =>
-      name === 'project_list' ? { ok: true, data: okData } : { ok: false, errorCode: 'E_X', errorMessage: '坏了对吧' }
+      name === 'test_run' ? { ok: true, data: okData } : { ok: false, errorCode: 'E_X', errorMessage: '坏了对吧' }
     )
     const ctx = { agentId: 'test', iteration: 0 }
-    const okResult = (await tools.find((t) => t.name === 'project_list')!.execute({}, ctx)) as { output: unknown; isError?: boolean }
+    const okResult = (await tools.find((t) => t.name === 'test_run')!.execute({}, ctx)) as { output: unknown; isError?: boolean }
     expect(okResult.isError).toBeUndefined()
     expect(okResult.output).toEqual(okData)
 
-    const errResult = (await tools.find((t) => t.name === 'project_info')!.execute({}, ctx)) as {
+    const errResult = (await tools.find((t) => t.name === 'editor_start')!.execute({}, ctx)) as {
       output: { code: string; message: string }
       isError?: boolean
     }

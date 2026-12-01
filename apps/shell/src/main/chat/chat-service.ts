@@ -67,10 +67,11 @@ interface ThreadState {
 }
 
 const MOCK_THREAD_ID = 'mock-thread'
+const MOCK_PROJECT_ID = 'mock-project'
 
 /** gateway ChatThreadMetaDto → IPC ChatThreadMeta（剥 sessionId：记账面不进 renderer）。 */
 function metaOf(dto: ChatThreadMetaDto): ChatThreadMeta {
-  return { id: dto.id, title: dto.title, createdAt: dto.createdAt, updatedAt: dto.updatedAt }
+  return { id: dto.id, projectId: dto.projectId, title: dto.title, createdAt: dto.createdAt, updatedAt: dto.updatedAt }
 }
 
 export class ChatService {
@@ -93,7 +94,7 @@ export class ChatService {
     this.gateway = gateway
     this.onEvent = onEvent
     const now = new Date().toISOString()
-    this.mockThread = { id: MOCK_THREAD_ID, title: '新会话', createdAt: now, updatedAt: now }
+    this.mockThread = { id: MOCK_THREAD_ID, projectId: MOCK_PROJECT_ID, title: '新会话', createdAt: now, updatedAt: now }
     logger.info('chat service ready', { mode: this.mode })
   }
 
@@ -144,23 +145,24 @@ export class ChatService {
     if (this.running) throw new ServiceError('E_CHAT_RUNNING', `run 进行中，禁止 ${op}（先中止或等待完成）`)
   }
 
-  async listThreads(): Promise<ChatThreadMeta[]> {
+  async listThreads(opts?: { projectId?: string }): Promise<ChatThreadMeta[]> {
     if (this.mode === 'mock') return [this.mockThread]
     const client = await this.gateway.ensure()
-    return (await client.listThreads()).map(metaOf)
+    return (await client.listThreads(opts)).map(metaOf)
   }
 
-  async newThread(title?: string): Promise<ChatThreadMeta> {
+  /** 新建会话（恒项目绑定）：agent 模式经 gateway 落库并设为当前会话。 */
+  async newThread(projectId: string, title?: string): Promise<ChatThreadMeta> {
     this.assertNotRunning('新建会话')
     if (this.mode === 'mock') {
       this.mockThread = { ...this.mockThread, title: title ?? '新会话', updatedAt: new Date().toISOString() }
       return this.mockThread
     }
     const client = await this.gateway.ensure()
-    const dto = await client.createThread(title)
+    const dto = await client.createThread(projectId, title)
     const meta = metaOf(dto)
     this.thread = { meta, sessionId: dto.sessionId, history: [] }
-    logger.info('chat thread created', { via: 'ipc-new', threadId: meta.id, sessionId: dto.sessionId })
+    logger.info('chat thread created', { via: 'ipc-new', threadId: meta.id, projectId, sessionId: dto.sessionId })
     return meta
   }
 
@@ -188,6 +190,19 @@ export class ChatService {
     }
     const client = await this.gateway.ensure()
     const meta = metaOf(await client.renameThread(threadId, title))
+    if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, meta }
+    return meta
+  }
+
+  /** 归档会话（软删标记）：运行中拒绝；main 不删快照（gateway PATCH archived）。 */
+  async archiveThread(threadId: string): Promise<ChatThreadMeta> {
+    this.assertNotRunning('归档会话')
+    if (this.mode === 'mock') {
+      this.mockThread = { ...this.mockThread, updatedAt: new Date().toISOString() }
+      return this.mockThread
+    }
+    const client = await this.gateway.ensure()
+    const meta = metaOf(await client.archiveThread(threadId))
     if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, meta }
     return meta
   }
@@ -311,12 +326,9 @@ export class ChatService {
 
   private async runAgent(text: string): Promise<void> {
     const client = await this.gateway.ensure()
-    // 当前会话（首次 send 自动建）：先建会话再建 agent，工具调用才有 session 归属
-    if (this.thread === null) {
-      const dto = await client.createThread()
-      this.thread = { meta: metaOf(dto), sessionId: dto.sessionId, history: [] }
-      logger.info('chat thread created', { via: 'send', threadId: this.thread.meta.id, sessionId: dto.sessionId })
-    }
+    // 会话必须已建（renderer 在首条消息前经 chatThreadsNew(projectId) 转正 draft）：
+    // 无线程即协议违约，fail-fast 不静默自动建（自动建无法归属项目，会破坏恒绑定不变式）
+    if (this.thread === null) throw new ServiceError('E_CHAT_NO_THREAD', '无当前会话：先新建会话再发送消息')
     const thread = this.thread
     const agent = this.ensureAgent(client)
     // 消息历史 SSOT = 快照：每次 run 前从会话历史播种（幂等——继续同一会话时即当前状态）

@@ -99,8 +99,8 @@ renderer 侧跟随接口单点在 `stage/useStageFollow`（Vue 包装）→ `sta
 - 静态与单测一条命令：`pnpm verify`（= build + 全 workspace typecheck + test）。壳的纯函数（窗口过滤谓词、坐标换算）走 vitest；gateway 的协议纯函数（HMAC 转录、严格 JSON、握手帧守卫、capability、路径监禁、审计）走 bun test。
 - 实机验收（M0 决策门）：壳内实机试玩、键盘鼠标原生直达、任务栏无独立窗。M0 实测结论：画面进壳 ✓、用户可操作 ✓、owned 窗口 + 无 APPWINDOW 程序化断言 ✓。
 - `scripts/verify-embed.ps1`：Win32 结构断言与窗口级截图辅助（PrintWindow 对 GL/Vulkan 交换链窗口截不到内容，勿以其黑屏判断渲染故障）。
-- gateway 与上游插件的 HMAC 证明已与 vendored Python 实现做跨运行时对照（同输入逐字节一致）；M1 端到端验收 = project_create → test_run 8/8 → editor_start 真实握手就绪 → get_editor_state/run_tests → /audit 可查 → editor_stop 按 PID 干净终止 → MCP stdio initialize/tools/list/tools/call → EOF 显式关停。
-- M2 端到端（全程经 MCP stdio，全程不经壳）：project_create → 项目 git init 模板基线 → 两轮迭代（editor_call：create_script/patch_script/write_file 落盘脚本与场景、ensure_action/bind_event 落输入、set_project_setting 落项目设置）→ 每轮 test_run 自证 → 项目内 git 提交；终验 = run_project liveness（helper_live）+ input_sequence 真实输入注入驱动位移 + game_eval 活体断言（场景状态读取 / 失败触发 GAME OVER / reset 复位）→ stop_project/editor_stop 干净收尾。test_run 23/23；审计 62 调用含失败历史；无孤儿进程。外部 agent 驱动辅助 = `scripts/mcp-drive.mjs`（JSONL 批调用，单项失败不中断）。
+- gateway 与上游插件的 HMAC 证明已与 vendored Python 实现做跨运行时对照（同输入逐字节一致）；M1 端到端验收 = project_create → test_run 8/8 → editor_start 真实握手就绪 → get_editor_state/run_tests → /audit 可查 → editor_stop 按 PID 干净终止 → MCP stdio initialize/tools/list/tools/call → EOF 显式关停。（历史口径：`project_create` 工具已于 2026-12-02 收敛到壳专用 `/projects` HTTP 面，见 §7.3/§7.4）
+- M2 端到端（全程经 MCP stdio，全程不经壳）：project_create → 项目 git init 模板基线 → 两轮迭代（editor_call：create_script/patch_script/write_file 落盘脚本与场景、ensure_action/bind_event 落输入、set_project_setting 落项目设置）→ 每轮 test_run 自证 → 项目内 git 提交；终验 = run_project liveness（helper_live）+ input_sequence 真实输入注入驱动位移 + game_eval 活体断言（场景状态读取 / 失败触发 GAME OVER / reset 复位）→ stop_project/editor_stop 干净收尾。test_run 23/23；审计 62 调用含失败历史；无孤儿进程。外部 agent 驱动辅助 = `scripts/mcp-drive.mjs`（JSONL 批调用，单项失败不中断）。（历史口径：现契约下外部 agent 的项目创建/登记移交壳 `/projects` 面；agent 在壳注册的项目上以 `editor_start/editor_call/test_run` 迭代，projectId 缺省 = 全局选中项目）
 - M3 P0 冒烟（2026-12-01）：SDK bundle 进 CJS main ✓；renderer build + vue-tsc 免 React ✓；drift 契约测试 ✓；投影/折叠纯函数测试 ✓；P0-2 provider 层真实请求（`scripts/chat-smoke.ts`，bun headless 跑生产 ChatService）：MiniMax CN（openai-compatible）echo 工具调用 + 流式文本 + abort→aborted 全通过（付费收敛为两个短请求）；**mock 活体验证**（`scripts/chat-mock-smoke.mjs`，CDP 驱动真实 Electron renderer + `ANFOGAME_AUTO_EMBED=0`）：composer 真实路径发送、user 消息渲染、流式文本增长、echo 工具卡完成态、停止按钮 abort 收敛——7/7 通过。
 - 测试不产生任何真实费用请求；Godot/demo 均为本地免费资源。
 
@@ -124,8 +124,8 @@ renderer 侧跟随接口单点在 `stage/useStageFollow`（Vue 包装）→ `sta
 | `ANFOGAME_GODOTAI_HTTP_PORT` | `8000` | gateway HTTP 面 = 插件发现端口（须与 EditorSetting `godot_ai/http_port` 一致） |
 | `ANFOGAME_GODOTAI_WS_PORT` | `9500` | WS listener 端口（须与 EditorSetting `godot_ai/ws_port` 一致） |
 | `ANFOGAME_GATEWAY_DB` | `%LOCALAPPDATA%\anfogame\gateway.db` | SQLite（projects/sessions/tool_calls） |
-| `ANFOGAME_PROJECTS_ROOT` | `%LOCALAPPDATA%\anfogame\projects` | project_create 缺省目标根 |
-| `ANFOGAME_VENDOR_PLUGIN_DIR` | `vendor/godot-ai/plugin/addons/godot_ai` | project_create 的插件注入源 |
+| `ANFOGAME_PROJECTS_ROOT` | `%LOCALAPPDATA%\anfogame\projects` | 项目缺省根（模板创建未显式指定目录时的回落；壳 UI 恒显式传目录） |
+| `ANFOGAME_VENDOR_PLUGIN_DIR` | `vendor/godot-ai/plugin/addons/godot_ai` | 项目创建/登记注入的插件单一字节来源 |
 | `ANFOGAME_TEMPLATES_DIR` | `templates` | 模板根目录 |
 | `ANFOGAME_GODOT_EXE` | 同壳 | Godot 二进制 |
 | `ANFOGAME_LOG_LEVEL` | `info` | gateway 日志等级（stderr JSON lines；stdout 是 MCP 协议通道，日志永不入内） |
@@ -162,19 +162,22 @@ renderer 侧跟随接口单点在 `stage/useStageFollow`（Vue 包装）→ `sta
 - 换项目先停旧实例并等待退出（≤3s）再 spawn，避免新旧编辑器争写 `.godot` 导入缓存；`editor_start` 单飞（并发调用显式拒绝，registry 不串行化调用）。
 - 一切终止以 spawn 记录的显式 PID 为起点（R6，不按镜像名扫杀）；Windows 用 `taskkill /PID <pid> /T /F` 连带终止其子进程树——编辑器经 `run_project` 派生的游戏/测试进程不留孤儿。
 
-### 7.3 聚合工具面（唯一入口 + 审计）
+### 7.3 聚合工具面（唯一入口 + 审计）与项目管理面
 
-- 工具注册表是 SSOT：`project_create / project_list / project_info / test_run / editor_start / editor_stop / editor_status / editor_call`。MCP stdio（外部 agent）与 HTTP（壳 M3 预留）两面共用；HTTP 同步暴露 `GET /tools` 目录。**两个入口都监听插件发现端口**（`http/server.ts` serveGatewayHttp 共享）：capability record 指向 http_port，MCP 模式不开 HTTP 面会让插件探活 401、误判端口被占而永不拨 WS（M2 实测教训）。
+- 工具注册表是 SSOT：`test_run / editor_start / editor_stop / editor_status / editor_call`（2026-12-02 收敛：项目实体管理移交壳专用 `/projects` HTTP 面，工具面不再含 `project_*`——建项目/登记是壳 UI 概念，外部 agent 在壳注册的项目上迭代）。MCP stdio（外部 agent）与 HTTP（壳 chat agent 的工具通道）两面共用；HTTP 同步暴露 `GET /tools` 目录。**两个入口都监听插件发现端口**（`http/server.ts` serveGatewayHttp 共享）：capability record 指向 http_port，MCP 模式不开 HTTP 面会让插件探活 401、误判端口被占而永不拨 WS（M2 实测教训）。
+- **全局选中项目**（内存态单值，`Runtime.selectedProjectId`）：壳经 `PUT /selected-project` 推送（null = 清除），`GET /selected-project` 可读。`editor_start`/`test_run` 的 `projectId` 为可选参数：解析顺序 = 显式入参 > 全局选中 > `E_PROJECT_NOT_SELECTED`（fail-fast，单点 `tools/project-scope.ts`）。gateway 重启丢失选中态由壳重推（最终一致）。
 - `editor_call` 是 godot-ai op 的通用翻译口（snake_case 命令名，契约 SSOT = 上游 `vendor/godot-ai/docs/TOOLS.md` 与插件命令注册表，不复制清单）。op 命名空间 = 插件命令注册表（如 `get_editor_state`/`create_script`/`patch_script`/`write_file`/`run_project`/`stop_project`/`run_tests`）；headless 下 `editor_screenshot` 类产空图（渲染分离 R4，截图走 M0 的窗口收编实机通道）。上游对 project.godot 等受保护文件拒直写：项目设置走 `set_project_setting`，输入 action 走 `ensure_action`/`bind_event`。
 - 错误信封的 message 并带 details（GatewayError.details JSON 序列化随行）：外部驾驶者（MCP/HTTP）只看得到 code+message，排障必需的尾迹（stdoutTail 等）不随行会被截断在审计表里（M2 实测教训），超长由 registry RESULT_CAP 截断兜底。完整协议描述与保证矩阵见 [gateway-shell-protocol.md](gateway-shell-protocol.md)；HTTP 面 SSOT = openapi.yml（§8.3 生成管线）。
-- 审计=只记录不拦截（PLAN「只读审计」）：每次工具调用（含失败）记 `tool_calls`（入参/结果截断、错误码、时长）；`GET /audit` 只读查询，按 tool/session/project/ok 过滤。session 记账：MCP 连接=一个 session（首个项目操作回填 project_id）；HTTP 经 `x-anfogame-session` 头归属。
+- 审计=只记录不拦截（PLAN「只读审计」）：每次工具调用（含失败）记 `tool_calls`（入参/结果截断、错误码、时长）；`GET /audit` 只读查询，按 tool/session/project/ok 过滤。session 记账：MCP 连接=一个 session（首个项目操作回填 project_id，缺省选中路径经 `projectIdFrom` 钩子同样回填）；HTTP 经 `x-anfogame-session` 头归属。
 - 鉴权 fail-closed（F2）：无 `ANFOGAME_GATEWAY_TOKEN` = 工具与审计全 401；`/godot-ai/status` 用独立 capability bearer（插件专用），`/health` 免鉴权。
 
-### 7.4 项目实体与模板
+### 7.4 项目实体、归档与模板（/projects HTTP 面）
 
-- `Project{id,name,path,createdAt,lastOpenedAt}` + `Session{id,projectId,source,agent,起止}` + `tool_calls` 即 PLAN 机制 5/G3 的落库形态（Drizzle/SQLite，WAL）。
-- `project_create`：模板复制 → 注入 vendored 插件（单一字节来源）→ `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才入库（失败留现场不静默清理）。目标路径监禁（R7）：相对锚定 projectsRoot；绝对路径禁入仓库受保护区；目录已存在且非空拒绝。jail 判定先 resolve 再 **realpath 规范化**（防符号链接/junction 写穿与 Win32 大小写别名；新建目录对最深存在祖先取 realpath）。
-- 模板约定（tests/README 同步）：`res://tests/test_runner.gd`（SceneTree 入口）+ `test_suite.gd`（断言套件）；结束行 `TESTS: <p> passed, <f> failed` + 退出码 0/1——`test_run` 判定 = 退出码 0 + TESTS 摘要 + `failed=0` + **`passed>0`**（无有效测试不给假绿）。`testScript` 强制 `res://` 项目内路径（映射 fs 后过 jail，防项目外任意 GDScript 执行）。子进程输出并发读取、各自有界保留尾部 64KB（超限丢头部，摘要恰在尾部；不做全量累计）。
+- `Project{id,name,description,path,createdAt,lastOpenedAt,archivedAt}` + `Session{id,projectId,source,agent,起止}` + `tool_calls` 即 PLAN 机制 5/G3 的落库形态（Drizzle/SQLite，WAL）。项目实体管理收敛于壳专用 `/projects` HTTP 面（SSOT = openapi.yml）：list（默认过滤已归档）/get/POST 三模式创建/PATCH（name/description，**path 恒不可改**，description null=清空）/POST archive/DELETE。
+- **归档语义（软删）**：项目与会话（chat_threads）都带 `archived_at`——UI「归档」= 置标记 + 列表默认过滤，**不级联**（归档项目不动其会话行）；真删除保留在契约层且**级联**（`DELETE /projects/{id}` 级联硬删该项目全部 threads，session 行悬挂保留——记账历史不丢；thread DELETE 同语义）。归档管理 UI（已归档列表/恢复/永久删）后续增量。
+- 创建三模式（判别 body）：`template`（minimal-2d：复制 → 注入 vendored 插件（单一字节来源）→ `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才入库，失败留现场不静默清理）；`empty`（templates/empty 极简模板：复制 → 注入 → import，**跳过冒烟与测试骨架**，`smokeMs:null`）；`register`（登记已有 Godot 项目目录：校验 project.godot，零复制零注入为默认，缺插件经壳用户确认后注入 = addon 复制 + project.godot `[editor_plugins]` enabled 行合并改写 + import）。`dir` 必填绝对路径；路径监禁（R7）：绝对路径禁入仓库受保护区；目录已存在且非空拒绝（E_PROJECT_EXISTS）。jail 判定先 resolve 再 **realpath 规范化**（防符号链接/junction 写穿与 Win32 大小写别名；新建目录对最深存在祖先取 realpath）。模板创建不改写 project.godot 的 `config/name`（注册表 name 为展示 SSOT，与登记模式零侵入对称）。
+- chat 会话恒项目绑定（`chat_threads.project_id NOT NULL`，创建时校验项目存在且未归档）；`GET /chat-threads?projectId=` 按项目 reload（侧栏数据源）；`PATCH` 支持 title / archived 归档。
+- 模板约定（tests/README 同步）：`res://tests/test_runner.gd`（SceneTree 入口）+ `test_suite.gd`（断言套件）；结束行 `TESTS: <p> passed, <f> failed` + 退出码 0/1——`test_run` 判定 = 退出码 0 + TESTS 摘要 + `failed=0` + **`passed>0`**（无有效测试不给假绿）。`testScript` 强制 `res://` 项目内路径（映射 fs 后过 jail，防项目外任意 GDScript 执行）。子进程输出并发读取、各自有界保留尾部 64KB（超限丢头部，摘要恰在尾部；不做全量累计）。**empty 模板不含测试骨架**：对其 test_run 前需先由 agent 产出测试骨架。
 - **两条测试通道语义分明**：gateway `test_run`（自 spawn headless，模板约定，不依赖编辑器存活）与上游 `run_tests`（编辑器进程内，找 `McpTestSuite` 子类，带 300s budget 与缓存警告）。模板走前者；生成项目如采用 McpTestSuite 约定则两条皆可用。
 
 ## 8. 壳内 chat（M3，P0 骨架已落地）

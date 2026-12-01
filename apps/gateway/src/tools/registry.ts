@@ -17,13 +17,15 @@ function cap(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) + `…（截断）` : text
 }
 
-/** 每次工具调用的运行时上下文（连接级 session 由入口创建）。 */
+/** 每次工具调用的运行时上下文（连接级 session 由入口创建；选中态为调用时快照）。 */
 export interface ToolContext {
   cfg: GatewayConfig
   db: GatewayDb
   sessionId: string | null
   /** 来源驾驶者（审计/ session.source 用） */
   source: 'mcp-stdio' | 'http'
+  /** gateway 全局选中项目（壳经 /selected-project 推送；null = 未选中）。projectId 缺省解析的事实源 */
+  selectedProjectId: string | null
 }
 
 export interface ToolDef {
@@ -31,6 +33,12 @@ export interface ToolDef {
   description: string
   inputSchema: ZodType
   run(ctx: ToolContext, args: unknown): Promise<unknown>
+  /**
+   * 从（已通过 schema 校验的）入参解析工具目标项目 id，用于成功后的 session 项目绑定；
+   * 缺省取显式 projectId 字段。projectId 走「缺省=选中项目」的工具（editor_start/test_run）
+   * 必须提供，否则缺省路径的记账归属丢失。
+   */
+  projectIdFrom?: (args: unknown, ctx: ToolContext) => string | null
 }
 
 export interface ToolCallRecord {
@@ -96,7 +104,9 @@ export class ToolRegistry {
 
     try {
       const data = await def.run(ctx, args)
-      this.record(ctx, name, args, started, { ok: true, resultJson: JSON.stringify(data ?? null) })
+      // 项目绑定解析在 execute 内完成（def/args/ctx 都在作用域），record 只负责落账
+      const bindProjectId = def.projectIdFrom !== undefined ? def.projectIdFrom(args, ctx) : extractProjectId(args)
+      this.record(ctx, name, rawArgs, started, { ok: true, resultJson: JSON.stringify(data ?? null) }, bindProjectId)
       return { tool: name, ok: true, data, durationMs: Date.now() - started }
     } catch (e) {
       const { code, message } = describeError(e)
@@ -120,7 +130,8 @@ export class ToolRegistry {
     started: number,
     outcome:
       | { ok: true; resultJson: string }
-      | { ok: false; errorCode: string; errorMessage: string }
+      | { ok: false; errorCode: string; errorMessage: string },
+    bindProjectId: string | null = null
   ): void {
     try {
       recordCall(ctx.db, {
@@ -136,8 +147,7 @@ export class ToolRegistry {
       if (ctx.sessionId !== null && outcome.ok) {
         // 项目级工具成功后把 session 绑到首个项目（记账归属，PLAN 机制 5）；
         // 绑定失败同样不阻断工具结果（旁路设计）
-        const projectId = extractProjectId(rawArgs)
-        if (projectId !== null) bindSessionProject(ctx.db, ctx.sessionId, projectId)
+        if (bindProjectId !== null) bindSessionProject(ctx.db, ctx.sessionId, bindProjectId)
       }
     } catch (e) {
       // 审计写失败不阻断工具结果，但必须留痕（旁路设计，承前代 M1 教训）

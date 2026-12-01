@@ -13,10 +13,13 @@ const DDL = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
+  description TEXT,
   path TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL,
-  last_opened_at TEXT NOT NULL
+  last_opened_at TEXT NOT NULL,
+  archived_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects (last_opened_at);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   project_id TEXT,
@@ -44,12 +47,15 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions (project_id);
 CREATE TABLE IF NOT EXISTS chat_threads (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
   title TEXT NOT NULL,
   snapshot TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  archived_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chat_threads_updated ON chat_threads (updated_at);
+CREATE INDEX IF NOT EXISTS idx_chat_threads_project ON chat_threads (project_id);
 `
 
 export interface GatewayDb {

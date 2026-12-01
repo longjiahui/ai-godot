@@ -1,44 +1,70 @@
 /**
- * HTTP 聚合面（唯一工具入口 + 只读审计 + godot-ai 发现端点）。
+ * HTTP 聚合面（唯一工具入口 + 项目管理面 + 选中项目通道 + 只读审计 + godot-ai 发现端点）。
  * 鉴权 fail-closed（承前代 F2）：未配置 ANFOGAME_GATEWAY_TOKEN 时除 /health 与
  * /godot-ai/status 外全部 401 E_AUTH_REQUIRED——无凭证即拒绝，不做降级。
  * /godot-ai/status 用 godot-ai capability bearer（独立密钥，插件生命周期探活用）。
  *
  * 信封约定与壳一致：业务错误 = HTTP 200 + {c:<错误码>, data:null, message}。
  * 连接级 session：请求头 x-anfogame-session 携带已存在的 session id（缺省记账为无归属）。
+ * 项目实体管理收敛于 /projects（壳专用）；全局选中项目经 /selected-project 推送（内存态）。
  */
 
 import { Hono, type Context } from 'hono'
 import type { ZodType } from 'zod'
 import {
+  archiveProject,
   beginSession,
   createChatThread,
   deleteChatThread,
-  getSession,
+  deleteProject,
+  getActiveProject,
   getChatThread,
+  getSession,
   listChatThreads,
+  listProjects,
   listSessions,
+  patchChatThread,
   queryCalls,
-  renameChatThread,
-  saveChatThreadSnapshot
+  saveChatThreadSnapshot,
+  updateProject,
+  getProject,
+  type ChatThreadRow,
+  type ProjectRow
 } from '../db/repos'
+import {
+  createProjectFromTemplate,
+  precheckRegisterDir,
+  registerExistingProject
+} from '../godot/project'
 import { err, ok, ErrorCode, describeError, isGatewayError, type Envelope } from '../errors'
 import { constantTimeEquals } from '../godotai/handshake'
 import {
   chatThreadCreateBody,
-  chatThreadRenameBody,
+  chatThreadPatchBody,
   chatThreadSnapshotBody,
+  projectCreateBody,
+  projectPatchBody,
+  selectedProjectBody,
   type ChatThreadDetailDto,
   type ChatThreadListDto,
-  type ChatThreadMetaDto
+  type ChatThreadMetaDto,
+  type ProjectCreateOutcomeDto,
+  type ProjectInfoDto,
+  type ProjectPrecheckDto
 } from './api'
 import type { Runtime } from '../runtime'
-import type { ChatThreadRow } from '../db/schema'
 import { logger } from '../logger'
 
 /** chat thread 行 → 元数据 DTO（剥快照）。 */
 function toMetaDto(row: ChatThreadRow): ChatThreadMetaDto {
-  return { id: row.id, sessionId: row.sessionId, title: row.title, createdAt: row.createdAt, updatedAt: row.updatedAt }
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    projectId: row.projectId,
+    title: row.title,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  }
 }
 
 /** chat thread 行 → 详情 DTO（快照 JSON 解析；坏快照 fail-fast 不静默回 null）。 */
@@ -55,6 +81,19 @@ function parseSnapshot(row: ChatThreadRow): ChatThreadDetailDto['snapshot'] {
   }
 }
 
+/** 项目行 → 展示 DTO（ProjectRow 同构投影）。 */
+function toProjectDto(row: ProjectRow): ProjectInfoDto {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    path: row.path,
+    createdAt: row.createdAt,
+    lastOpenedAt: row.lastOpenedAt,
+    archivedAt: row.archivedAt
+  }
+}
+
 function bearer(req: Request): string | null {
   const h = req.headers.get('authorization')
   if (h === null) return null
@@ -63,6 +102,10 @@ function bearer(req: Request): string | null {
 }
 
 const MAX_LIMIT = 500
+
+function isTrue(v: string | undefined): boolean {
+  return v === 'true'
+}
 
 export function buildApp(runtime: Runtime): Hono {
   const app = new Hono()
@@ -97,12 +140,108 @@ export function buildApp(runtime: Runtime): Hono {
     return c.json(endpoint.statusPayload())
   })
 
+  app.use('/projects', gatewayTokenGuard)
+  app.use('/projects/*', gatewayTokenGuard)
+  app.use('/selected-project', gatewayTokenGuard)
   app.use('/tools', gatewayTokenGuard)
   app.use('/tools/*', gatewayTokenGuard)
   app.use('/audit', gatewayTokenGuard)
   app.use('/sessions', gatewayTokenGuard)
   app.use('/chat-threads', gatewayTokenGuard)
   app.use('/chat-threads/*', gatewayTokenGuard)
+
+  /* ----------------------- 项目管理面（壳专用） ----------------------- */
+
+  // 项目列表（默认过滤已归档；?includeArchived=true 管理面预留）
+  app.get('/projects', (c) => {
+    const projects = listProjects(db, { includeArchived: isTrue(c.req.query('includeArchived')) })
+    return c.json(ok({ projects: projects.map(toProjectDto) }) satisfies Envelope<{ projects: ProjectInfoDto[] }>)
+  })
+
+  // 三模式创建（判别 body；模板链长耗时由客户端长预算承担）
+  app.post('/projects', async (c) => {
+    const body = await readJsonBody(c, projectCreateBody)
+    if (!body.ok) return body.response
+    const input = body.data
+    const outcome: ProjectCreateOutcomeDto =
+      input.mode === 'register'
+        ? await registerExistingProject(db, cfg, {
+            name: input.name,
+            description: input.description ?? null,
+            dir: input.dir,
+            injectPlugin: input.injectPlugin
+          })
+        : await createProjectFromTemplate(db, cfg, {
+            name: input.name,
+            description: input.description ?? null,
+            targetPath: input.dir,
+            template: input.mode === 'template' ? input.template : 'empty'
+          })
+    if (outcome.kind === 'created') {
+      return c.json(
+        ok({
+          kind: 'created',
+          project: toProjectDto(outcome.project),
+          importMs: outcome.importMs,
+          smokeMs: outcome.smokeMs,
+          filesCopied: outcome.filesCopied
+        }) satisfies Envelope<ProjectCreateOutcomeDto>
+      )
+    }
+    return c.json(ok({ kind: 'registered', project: toProjectDto(outcome.project) }) satisfies Envelope<ProjectCreateOutcomeDto>)
+  })
+
+  // 登记预检（只读探测；jail 越界以 E_PATH_ESCAPED 信封回传）
+  app.get('/projects/register-precheck', (c) => {
+    const dir = c.req.query('dir') ?? ''
+    const result: ProjectPrecheckDto = precheckRegisterDir(cfg, dir)
+    return c.json(ok(result) satisfies Envelope<ProjectPrecheckDto>)
+  })
+
+  // 项目详情（含已归档；未知 id = 200 + E_PROJECT_NOT_FOUND 信封）
+  app.get('/projects/:id', (c) => {
+    return c.json(ok(toProjectDto(getProject(db, c.req.param('id')))) satisfies Envelope<ProjectInfoDto>)
+  })
+
+  // 更新（name/description；path 恒不可改）
+  app.patch('/projects/:id', async (c) => {
+    const body = await readJsonBody(c, projectPatchBody)
+    if (!body.ok) return body.response
+    const row = updateProject(db, c.req.param('id'), body.data)
+    return c.json(ok(toProjectDto(row)) satisfies Envelope<ProjectInfoDto>)
+  })
+
+  // 归档（软删，不级联，幂等）
+  app.post('/projects/:id/archive', (c) => {
+    const row = archiveProject(db, c.req.param('id'))
+    return c.json(ok(toProjectDto(row)) satisfies Envelope<ProjectInfoDto>)
+  })
+
+  // 硬删除（契约层保留，无壳 UI 入口）：级联硬删 threads，sessions 悬挂保留
+  app.delete('/projects/:id', (c) => {
+    deleteProject(db, c.req.param('id'))
+    return c.json(ok(null) satisfies Envelope<null>)
+  })
+
+  /* ----------------------- 全局选中项目（壳推送，MCP 缺省目标） ----------------------- */
+
+  app.get('/selected-project', (c) => {
+    return c.json(ok({ projectId: runtime.selectedProjectId }) satisfies Envelope<{ projectId: string | null }>)
+  })
+
+  app.put('/selected-project', async (c) => {
+    const body = await readJsonBody(c, selectedProjectBody)
+    if (!body.ok) return body.response
+    if (body.data.projectId !== null) {
+      // 必须存在且未归档（fail-fast：选中态是 MCP 缺省目标，指向无效项目即拒）
+      getActiveProject(db, body.data.projectId)
+    }
+    runtime.selectedProjectId = body.data.projectId
+    logger.info('selected project changed', { projectId: runtime.selectedProjectId })
+    return c.json(ok({ projectId: runtime.selectedProjectId }) satisfies Envelope<{ projectId: string | null }>)
+  })
+
+  /* ----------------------- 工具面（唯一入口） ----------------------- */
 
   // 工具目录
   app.get('/tools', (c) => c.json(ok(registry.list())))
@@ -161,22 +300,28 @@ export function buildApp(runtime: Runtime): Hono {
     return c.json(ok({ rows: listSessions(db, limit) }))
   })
 
-  /* ----------------------- chat threads（壳内 chat 会话，M3） ----------------------- */
+  /* ----------------------- chat threads（壳内 chat 会话，恒项目绑定） ----------------------- */
 
-  // 新建会话：1:1 begin 一个 gateway session（记账归属，source=http / agent=shell-chat）
+  // 新建会话：项目必须存在且未归档；1:1 begin 一个 gateway session（记账归属，source=http / agent=shell-chat）
   app.post('/chat-threads', async (c) => {
     const body = await readJsonBody(c, chatThreadCreateBody)
     if (!body.ok) return body.response
+    const project = getActiveProject(db, body.data.projectId)
     const row = createChatThread(db, {
       title: body.data.title ?? '新会话',
-      sessionId: beginSession(db, 'http', 'shell-chat').id
+      sessionId: beginSession(db, 'http', 'shell-chat').id,
+      projectId: project.id
     })
     return c.json(ok(toMetaDto(row)) satisfies Envelope<ChatThreadMetaDto>)
   })
 
-  // 会话列表（按 updated_at 降序；不含快照）
+  // 会话列表（updated_at 降序；默认过滤已归档；?projectId= 按项目 reload）
   app.get('/chat-threads', (c) => {
-    return c.json(ok({ threads: listChatThreads(db).map(toMetaDto) }) satisfies Envelope<ChatThreadListDto>)
+    const threads = listChatThreads(db, {
+      projectId: c.req.query('projectId'),
+      includeArchived: isTrue(c.req.query('includeArchived'))
+    })
+    return c.json(ok({ threads: threads.map(toMetaDto) }) satisfies Envelope<ChatThreadListDto>)
   })
 
   // 会话详情（含快照）
@@ -184,7 +329,7 @@ export function buildApp(runtime: Runtime): Hono {
     return c.json(ok(toDetailDto(getChatThread(db, c.req.param('id')))) satisfies Envelope<ChatThreadDetailDto>)
   })
 
-  // 覆盖式保存快照（run 终态整体覆盖）；可同时改标题
+  // 覆盖式保存快照（run 终态整体覆盖）
   app.put('/chat-threads/:id/snapshot', async (c) => {
     const id = c.req.param('id')
     const body = await readJsonBody(c, chatThreadSnapshotBody)
@@ -195,11 +340,11 @@ export function buildApp(runtime: Runtime): Hono {
     return c.json(ok(toMetaDto(row)) satisfies Envelope<ChatThreadMetaDto>)
   })
 
-  // 重命名
+  // 补丁（title / archived 至少一项；archived=true 归档软删）
   app.patch('/chat-threads/:id', async (c) => {
-    const body = await readJsonBody(c, chatThreadRenameBody)
+    const body = await readJsonBody(c, chatThreadPatchBody)
     if (!body.ok) return body.response
-    const row = renameChatThread(db, c.req.param('id'), body.data.title)
+    const row = patchChatThread(db, c.req.param('id'), { title: body.data.title, archive: body.data.archived })
     return c.json(ok(toMetaDto(row)) satisfies Envelope<ChatThreadMetaDto>)
   })
 
@@ -232,10 +377,10 @@ async function readJsonBody<T>(
   const parsed = schema.safeParse(raw)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
-    const path = issue !== undefined && issue.path.length > 0 ? issue.path.map(String).join('.') : ''
+    const pathStr = issue !== undefined && issue.path.length > 0 ? issue.path.map(String).join('.') : ''
     return {
       ok: false,
-      response: c.json(err(ErrorCode.BadRequest, `请求体校验失败${path !== '' ? `（${path}）` : ''}: ${JSON.stringify(issue)}`))
+      response: c.json(err(ErrorCode.BadRequest, `请求体校验失败${pathStr !== '' ? `（${pathStr}）` : ''}: ${JSON.stringify(issue)}`))
     }
   }
   return { ok: true, data: parsed.data }

@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import path from 'node:path'
 import type { GatewayDb } from './client'
 import { ErrorCode, GatewayError } from '../errors'
@@ -20,13 +20,18 @@ function resolvePath(p: string): string {
   return path.resolve(p)
 }
 
-export async function createProject(db: GatewayDb, input: { name: string; path: string }): Promise<ProjectRow> {
-  const row = {
+export async function createProject(
+  db: GatewayDb,
+  input: { name: string; path: string; description?: string | null }
+): Promise<ProjectRow> {
+  const row: ProjectRow = {
     id: randomUUID(),
     name: input.name,
+    description: input.description ?? null,
     path: resolvePath(input.path),
     createdAt: nowIso(),
-    lastOpenedAt: nowIso()
+    lastOpenedAt: nowIso(),
+    archivedAt: null
   }
   try {
     await db.orm.insert(projects).values(row)
@@ -46,12 +51,52 @@ export function getProject(db: GatewayDb, id: string): ProjectRow {
   return row
 }
 
+/** 未归档项目；查无或已归档同语义（选中/建会话等活跃场景用）。 */
+export function getActiveProject(db: GatewayDb, id: string): ProjectRow {
+  const row = getProject(db, id)
+  if (row.archivedAt !== null) {
+    throw new GatewayError(ErrorCode.ProjectInvalid, `项目已归档: ${row.name}（${id}）`)
+  }
+  return row
+}
+
 export function getProjectByPath(db: GatewayDb, pathValue: string): ProjectRow | undefined {
   return db.orm.select().from(projects).where(eq(projects.path, resolvePath(pathValue))).get()
 }
 
-export function listProjects(db: GatewayDb): ProjectRow[] {
-  return db.orm.select().from(projects).orderBy(desc(projects.lastOpenedAt)).all()
+export function listProjects(db: GatewayDb, opts?: { includeArchived?: boolean }): ProjectRow[] {
+  const where = opts?.includeArchived === true ? undefined : isNull(projects.archivedAt)
+  return db.orm.select().from(projects).where(where).orderBy(desc(projects.lastOpenedAt)).all()
+}
+
+/** PATCH 语义：undefined = 不动；description null = 清空。path 恒不可改（注册表身份锚点）。 */
+export function updateProject(
+  db: GatewayDb,
+  id: string,
+  patch: { name?: string; description?: string | null }
+): ProjectRow {
+  const current = getProject(db, id)
+  const set: Partial<ProjectRow> = {}
+  if (patch.name !== undefined && patch.name !== current.name) set.name = patch.name
+  if (patch.description !== undefined && patch.description !== current.description) set.description = patch.description
+  if (Object.keys(set).length > 0) {
+    db.orm.update(projects).set(set).where(eq(projects.id, id)).run()
+  }
+  return getProject(db, id)
+}
+
+/** 归档（软删）：置 archived_at（幂等）；不级联——会话保留，仅列表过滤。 */
+export function archiveProject(db: GatewayDb, id: string): ProjectRow {
+  getProject(db, id)
+  db.orm.update(projects).set({ archivedAt: nowIso() }).where(and(eq(projects.id, id), isNull(projects.archivedAt))).run()
+  return getProject(db, id)
+}
+
+/** 硬删除（契约层保留，无 UI 入口）：级联硬删该项目全部 chat_threads；sessions 行悬挂保留（记账不丢）。 */
+export function deleteProject(db: GatewayDb, id: string): void {
+  getProject(db, id)
+  db.orm.delete(chatThreads).where(eq(chatThreads.projectId, id)).run()
+  db.orm.delete(projects).where(eq(projects.id, id)).run()
 }
 
 export function touchProject(db: GatewayDb, id: string): void {
@@ -91,12 +136,14 @@ export function listSessions(db: GatewayDb, limit: number): SessionRow[] {
   return db.orm.select().from(sessions).orderBy(desc(sessions.startedAt)).limit(limit).all()
 }
 
-// ---- chat threads（壳内 chat 会话，M3）----
+// ---- chat threads（壳内 chat 会话，恒项目绑定）----
 
 export interface ChatThreadInput {
   title: string
   /** 1:1 gateway session（记账归属）；调用方先 beginSession 再传 id */
   sessionId: string
+  /** 所属项目（必填；创建时校验存在且未归档） */
+  projectId: string
 }
 
 export function createChatThread(db: GatewayDb, input: ChatThreadInput): ChatThreadRow {
@@ -104,10 +151,12 @@ export function createChatThread(db: GatewayDb, input: ChatThreadInput): ChatThr
   const row: ChatThreadRow = {
     id: randomUUID(),
     sessionId: input.sessionId,
+    projectId: input.projectId,
     title: input.title,
     snapshot: null,
     createdAt: now,
-    updatedAt: now
+    updatedAt: now,
+    archivedAt: null
   }
   db.orm.insert(chatThreads).values(row).run()
   return row
@@ -119,27 +168,39 @@ export function getChatThread(db: GatewayDb, id: string): ChatThreadRow {
   return row
 }
 
-export function listChatThreads(db: GatewayDb): ChatThreadRow[] {
-  return db.orm.select().from(chatThreads).orderBy(desc(chatThreads.updatedAt)).all()
+export function listChatThreads(
+  db: GatewayDb,
+  opts?: { projectId?: string; includeArchived?: boolean }
+): ChatThreadRow[] {
+  const conds: SQL[] = []
+  if (opts?.projectId !== undefined) conds.push(eq(chatThreads.projectId, opts.projectId))
+  if (opts?.includeArchived !== true) conds.push(isNull(chatThreads.archivedAt))
+  return db.orm
+    .select()
+    .from(chatThreads)
+    .where(conds.length > 0 ? and(...conds) : undefined)
+    .orderBy(desc(chatThreads.updatedAt))
+    .all()
 }
 
-/** 覆盖式保存全量快照（每次 run 终态整体覆盖，自收敛）；可同时改标题。 */
-export function saveChatThreadSnapshot(
-  db: GatewayDb,
-  id: string,
-  snapshot: string | null,
-  title?: string
-): ChatThreadRow {
+/** 覆盖式保存全量快照（每次 run 终态整体覆盖，自收敛）。 */
+export function saveChatThreadSnapshot(db: GatewayDb, id: string, snapshot: string | null): ChatThreadRow {
   getChatThread(db, id)
-  const patch: Partial<ChatThreadRow> = { snapshot, updatedAt: nowIso() }
-  if (title !== undefined && title !== '') patch.title = title
-  db.orm.update(chatThreads).set(patch).where(eq(chatThreads.id, id)).run()
+  db.orm.update(chatThreads).set({ snapshot, updatedAt: nowIso() }).where(eq(chatThreads.id, id)).run()
   return getChatThread(db, id)
 }
 
-export function renameChatThread(db: GatewayDb, id: string, title: string): ChatThreadRow {
+/** PATCH 语义：title / archive 至少生效一项；archive=true 置 archived_at（幂等）。 */
+export function patchChatThread(
+  db: GatewayDb,
+  id: string,
+  patch: { title?: string; archive?: boolean }
+): ChatThreadRow {
   getChatThread(db, id)
-  db.orm.update(chatThreads).set({ title, updatedAt: nowIso() }).where(eq(chatThreads.id, id)).run()
+  const set: Partial<ChatThreadRow> = { updatedAt: nowIso() }
+  if (patch.title !== undefined && patch.title !== '') set.title = patch.title
+  if (patch.archive === true) set.archivedAt = nowIso()
+  db.orm.update(chatThreads).set(set).where(eq(chatThreads.id, id)).run()
   return getChatThread(db, id)
 }
 

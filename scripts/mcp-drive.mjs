@@ -1,7 +1,8 @@
 /**
  * MCP stdio 驱动辅助（M2 验收辅助，外部 agent 经聚合 MCP 驱动的最小客户端）。
  * 用法：bun scripts/mcp-drive.mjs <calls.json> [results.jsonl]
- * calls.json：[{ "name": "project_create", "args": {...}, "timeoutMs": 300000 }, ...]
+ * calls.json：[{ "name": "editor_start", "args": { "projectId": "..." }, "timeoutMs": 300000 }, ...]
+ * （项目创建/登记已收敛到壳 /projects HTTP 面；MCP 面在壳注册的项目上迭代，projectId 缺省 = 全局选中项目）
  * 依序 initialize → notifications/initialized → 逐项 tools/call，结果以 JSONL 写出；
  * 单项失败不中断后续（结果内 ok=false），gateway stderr（日志）直通本进程 stderr。
  * 一次调用 = 一个 MCP 连接 = 一条审计 session；EOF 后 gateway 显式关停（含看护的编辑器）。

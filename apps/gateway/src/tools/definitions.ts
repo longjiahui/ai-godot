@@ -1,49 +1,24 @@
 /**
- * M1 工具定义：项目实体（G3）与 test_run（G2 地基）。
+ * 工具定义：test_run（G2 地基）。
+ * 项目实体面已收敛到壳专用 /projects HTTP 面（本项目 id 缺省语义见 project-scope.ts）；
  * editor_* 与 godot-ai 翻译工具在 editor.ts（依赖上游协议）。
- * 参数 schema 的 SSOT 在 schemas.ts（零依赖，供壳侧 createTool 派生），此处只做注册与执行。
+ * 参数 schema 的 SSOT 在 schemas.ts（供壳侧 createTool 派生），此处只做注册与执行。
  */
 
-import { getProject, listProjects } from '../db/repos'
-import { createProjectFromTemplate } from '../godot/project'
+import { getProject } from '../db/repos'
 import { runProjectTests } from '../godot/test_runner'
-import { TOOL_DESCRIPTIONS, emptyArgs, projectCreateArgs, projectInfoArgs, testRunArgs, type ProjectCreateArgs, type ProjectInfoArgs, type TestRunArgs } from './schemas'
+import { TOOL_DESCRIPTIONS, testRunArgs, type TestRunArgs } from './schemas'
+import { projectScopeFrom, resolveToolProjectId } from './project-scope'
 import type { ToolContext, ToolRegistry } from './registry'
 
-export function registerProjectTools(registry: ToolRegistry): void {
-  registry.register({
-    name: 'project_create',
-    description: TOOL_DESCRIPTIONS.project_create,
-    inputSchema: projectCreateArgs,
-    async run(ctx: ToolContext, args: ProjectCreateArgs) {
-      return createProjectFromTemplate(ctx.db, ctx.cfg, { name: args.name, targetPath: args.path })
-    }
-  })
-
-  registry.register({
-    name: 'project_list',
-    description: TOOL_DESCRIPTIONS.project_list,
-    inputSchema: emptyArgs,
-    async run(ctx: ToolContext) {
-      return { projects: listProjects(ctx.db) }
-    }
-  })
-
-  registry.register({
-    name: 'project_info',
-    description: TOOL_DESCRIPTIONS.project_info,
-    inputSchema: projectInfoArgs,
-    async run(ctx: ToolContext, args: ProjectInfoArgs) {
-      return { project: getProject(ctx.db, args.projectId) }
-    }
-  })
-
+export function registerCoreTools(registry: ToolRegistry): void {
   registry.register({
     name: 'test_run',
     description: TOOL_DESCRIPTIONS.test_run,
     inputSchema: testRunArgs,
+    projectIdFrom: projectScopeFrom,
     async run(ctx: ToolContext, args: TestRunArgs) {
-      const project = getProject(ctx.db, args.projectId)
+      const project = getProject(ctx.db, resolveToolProjectId(ctx, args.projectId))
       return runProjectTests(ctx.cfg, project, args.testScript ?? 'res://tests/test_runner.gd')
     }
   })

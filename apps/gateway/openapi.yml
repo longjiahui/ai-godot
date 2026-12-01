@@ -1,5 +1,5 @@
 # anfogame gateway HTTP 面契约（SSOT）
-# 壳（Electron main）经本协议调用 gateway 聚合工具面 / chat 会话面 / 审计面。
+# 壳（Electron main）经本协议调用 gateway 项目管理面 / 选中项目通道 / chat 会话面 / 审计面。
 # godot-ai 插件发现面（GET /godot-ai/status）与 WS 拨入面不在本文件——WS 面契约见 asyncapi.yml。
 #
 # 变更纪律：本文件改动必须与再生成产物同一提交（pnpm contract:gen）；
@@ -8,11 +8,14 @@
 openapi: 3.1.0
 info:
   title: anfogame gateway HTTP
-  version: 0.3.0
+  version: 0.4.0
   description: |
     统一响应信封（与壳同约定）：{ c: 0, data } 正常；{ c: <错误码>, data: null, message } 业务错误（HTTP 200）。
     message 仅作展示；排障尾迹由 gateway 侧并入 message（describeError）。鉴权 fail-closed：
     除 /health 外全部需要 Bearer ANFOGAME_GATEWAY_TOKEN；无凭证或不匹配 401。
+    项目实体管理面收敛于此（壳专用；MCP 工具面不再提供 project_*）。
+    全局选中项目（/selected-project）是壳与 MCP 外部 agent 共享的操作目标上下文：
+    editor_start / test_run 的 projectId 缺省 = 该选中（显式传参仍优先）。
 servers:
   - url: http://127.0.0.1:{port}
     description: loopback（端口 = 插件发现端口 ANFOGAME_GODOTAI_HTTP_PORT，单实例硬约束）
@@ -24,6 +27,8 @@ security:
   - bearerAuth: []
 tags:
   - name: meta
+  - name: projects
+  - name: selected-project
   - name: tools
   - name: chat-threads
   - name: audit
@@ -43,6 +48,169 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/OkHealth'
                   - $ref: '#/components/schemas/EnvelopeError'
+
+  /projects:
+    get:
+      operationId: listProjects
+      tags: [projects]
+      summary: 项目列表（last_opened_at 降序；默认过滤已归档）
+      parameters:
+        - { name: includeArchived, in: query, description: '字面 true = 含已归档（管理面预留）', schema: { type: string, enum: ['true'] } }
+      responses:
+        '200':
+          description: 项目实体列表
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkProjectList'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      operationId: createProject
+      tags: [projects]
+      summary: 创建项目（三模式判别：模板 minimal-2d / 空项目 / 登记已有目录）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectCreateBody' }
+      responses:
+        '200':
+          description: 创建/登记结果（判别 union）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkProjectCreateOutcome'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /projects/register-precheck:
+    get:
+      operationId: precheckRegisterDir
+      tags: [projects]
+      summary: 登记预检（只读：jail 校验 + project.godot / 插件探测，不改 fs）
+      parameters:
+        - name: dir
+          in: query
+          required: true
+          description: 候选目录绝对路径
+          schema: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: 预检结果
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkProjectPrecheck'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /projects/{id}:
+    get:
+      operationId: getProject
+      tags: [projects]
+      summary: 项目详情（未知 id = 200 + E_PROJECT_NOT_FOUND 信封；含已归档）
+      parameters: [{ $ref: '#/components/parameters/ProjectId' }]
+      responses:
+        '200':
+          description: 项目实体
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkProjectInfo'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      operationId: updateProject
+      tags: [projects]
+      summary: 更新项目（name/description；path 恒不可改；description null = 清空）
+      parameters: [{ $ref: '#/components/parameters/ProjectId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectPatchBody' }
+      responses:
+        '200':
+          description: 更新后的项目实体
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkProjectInfo'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      operationId: deleteProject
+      tags: [projects]
+      summary: 硬删除（级联硬删该项目全部 chat_threads；sessions 行悬挂保留——记账历史不丢）。契约层保留，壳 UI 无入口
+      parameters: [{ $ref: '#/components/parameters/ProjectId' }]
+      responses:
+        '200':
+          description: data 恒为 null
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkNull'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /projects/{id}/archive:
+    post:
+      operationId: archiveProject
+      tags: [projects]
+      summary: 归档项目（软删：置 archived_at；不级联；幂等）
+      parameters: [{ $ref: '#/components/parameters/ProjectId' }]
+      responses:
+        '200':
+          description: 归档后的项目实体
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkProjectInfo'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /selected-project:
+    get:
+      operationId: getSelectedProject
+      tags: [selected-project]
+      summary: 读全局选中项目（null = 未选中）
+      responses:
+        '200':
+          description: 当前选中
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkSelectedProject'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      operationId: setSelectedProject
+      tags: [selected-project]
+      summary: 设置全局选中项目（内存态；projectId 必须存在且未归档；null = 清除）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SelectedProjectBody' }
+      responses:
+        '200':
+          description: 生效后的选中值
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/OkSelectedProject'
+                  - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
 
   /tools:
     get:
@@ -73,9 +241,6 @@ paths:
           schema:
             type: string
             enum:
-              - project_create
-              - project_list
-              - project_info
               - test_run
               - editor_start
               - editor_stop
@@ -110,9 +275,9 @@ paths:
     post:
       operationId: createChatThread
       tags: [chat-threads]
-      summary: 新建 chat 会话（1:1 begin 一个 gateway session 记账）
+      summary: 新建 chat 会话（恒项目绑定；1:1 begin 一个 gateway session 记账）
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/ChatThreadCreateBody' }
@@ -129,7 +294,10 @@ paths:
     get:
       operationId: listChatThreads
       tags: [chat-threads]
-      summary: 会话列表（updated_at 降序；不含快照）
+      summary: 会话列表（updated_at 降序；默认过滤已归档；不含快照）
+      parameters:
+        - { name: projectId, in: query, schema: { type: string }, description: 按项目过滤（侧栏按全局选中 reload 用） }
+        - { name: includeArchived, in: query, schema: { type: string, enum: ['true'] }, description: '字面 true = 含已归档（管理面预留）' }
       responses:
         '200':
           description: 会话元数据列表
@@ -158,15 +326,15 @@ paths:
                   - $ref: '#/components/schemas/EnvelopeError'
         '401': { $ref: '#/components/responses/Unauthorized' }
     patch:
-      operationId: renameChatThread
+      operationId: patchChatThread
       tags: [chat-threads]
-      summary: 重命名会话
+      summary: 会话补丁（title / archived 至少一项；archived=true 即归档软删）
       parameters: [{ $ref: '#/components/parameters/ChatThreadId' }]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/ChatThreadRenameBody' }
+            schema: { $ref: '#/components/schemas/ChatThreadPatchBody' }
       responses:
         '200':
           description: 会话元数据
@@ -180,7 +348,7 @@ paths:
     delete:
       operationId: deleteChatThread
       tags: [chat-threads]
-      summary: 删除会话（session 行保留——记账历史不随删除丢失）
+      summary: 硬删除会话（session 行保留——记账历史不随删除丢失）
       parameters: [{ $ref: '#/components/parameters/ChatThreadId' }]
       responses:
         '200':
@@ -263,6 +431,11 @@ components:
       scheme: bearer
       description: ANFOGAME_GATEWAY_TOKEN（fail-closed：未配置或不匹配 401）
   parameters:
+    ProjectId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
     ChatThreadId:
       name: id
       in: path
@@ -313,6 +486,42 @@ components:
       properties:
         c: { const: 0 }
         data: { type: 'null' }
+    OkProjectInfo:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { $ref: '#/components/schemas/ProjectInfo' }
+    OkProjectList:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data:
+          type: object
+          required: [projects]
+          properties:
+            projects:
+              type: array
+              items: { $ref: '#/components/schemas/ProjectInfo' }
+    OkProjectCreateOutcome:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { $ref: '#/components/schemas/ProjectCreateOutcome' }
+    OkProjectPrecheck:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { $ref: '#/components/schemas/ProjectPrecheck' }
+    OkSelectedProject:
+      type: object
+      required: [c, data]
+      properties:
+        c: { const: 0 }
+        data: { $ref: '#/components/schemas/SelectedProject' }
     OkChatThreadMeta:
       type: object
       required: [c, data]
@@ -368,6 +577,7 @@ components:
             - E_BAD_REQUEST
             - E_AUTH_REQUIRED
             - E_PROJECT_NOT_FOUND
+            - E_PROJECT_NOT_SELECTED
             - E_CHAT_THREAD_NOT_FOUND
             - E_PROJECT_EXISTS
             - E_PROJECT_INVALID
@@ -384,12 +594,97 @@ components:
             - E_INTERNAL
         data: { type: 'null' }
         message: { type: string }
+    ProjectInfo:
+      type: object
+      description: 项目实体（gateway ProjectRow 同构；展示面 SSOT）
+      required: [id, name, path, createdAt, lastOpenedAt, description, archivedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: [string, 'null'], description: 展示描述；null = 未填写 }
+        path: { type: string, description: 规范绝对路径（注册表 SSOT；恒不可改） }
+        createdAt: { type: string }
+        lastOpenedAt: { type: string }
+        archivedAt: { type: [string, 'null'], description: 归档时间；null = 活跃 }
+    ProjectCreateOutcome:
+      oneOf:
+        - type: object
+          description: 模板/空项目创建结果（含落地耗时统计）
+          required: [kind, project, importMs, smokeMs, filesCopied]
+          properties:
+            kind: { const: created }
+            project: { $ref: '#/components/schemas/ProjectInfo' }
+            importMs: { type: integer }
+            smokeMs: { type: [integer, 'null'], description: boot 冒烟耗时；null = 该模式跳过冒烟（empty） }
+            filesCopied: { type: integer }
+        - type: object
+          description: 登记已有目录结果（零复制；注入插件时含一次 import）
+          required: [kind, project]
+          properties:
+            kind: { const: registered }
+            project: { $ref: '#/components/schemas/ProjectInfo' }
+    ProjectPrecheck:
+      type: object
+      description: 登记预检（只读探测）
+      required: [valid, hasProjectGodot, hasPlugin]
+      properties:
+        valid: { type: boolean, description: 目录含 project.godot 且是目录 }
+        hasProjectGodot: { type: boolean }
+        hasPlugin: { type: boolean, description: 已注入 godot-ai 插件 }
+    SelectedProject:
+      type: object
+      description: 全局选中项目（内存态；壳与 MCP 共享的操作目标上下文）
+      required: [projectId]
+      properties:
+        projectId: { type: [string, 'null'] }
+    ProjectCreateBody:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode, name, dir, template]
+          properties:
+            mode: { const: template }
+            name: { type: string, minLength: 1, maxLength: 64 }
+            description: { type: string, maxLength: 500 }
+            dir: { type: string, minLength: 1, description: 目标目录绝对路径（可为新建空目录） }
+            template: { const: minimal-2d }
+        - type: object
+          additionalProperties: false
+          required: [mode, name, dir]
+          properties:
+            mode: { const: empty }
+            name: { type: string, minLength: 1, maxLength: 64 }
+            description: { type: string, maxLength: 500 }
+            dir: { type: string, minLength: 1, description: 目标目录绝对路径（可为新建空目录） }
+        - type: object
+          additionalProperties: false
+          required: [mode, dir, injectPlugin]
+          properties:
+            mode: { const: register }
+            name: { type: string, minLength: 1, maxLength: 64, description: 缺省 = 目录名 }
+            description: { type: string, maxLength: 500 }
+            dir: { type: string, minLength: 1, description: 已有 Godot 项目目录绝对路径 }
+            injectPlugin: { type: boolean, description: 缺 godot-ai 插件时是否注入（壳 UI 须先经用户确认） }
+    ProjectPatchBody:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        description: { type: [string, 'null'], maxLength: 500, description: null = 清空 }
+    SelectedProjectBody:
+      type: object
+      additionalProperties: false
+      required: [projectId]
+      properties:
+        projectId: { type: [string, 'null'] }
     ChatThreadMeta:
       type: object
-      required: [id, sessionId, title, createdAt, updatedAt]
+      required: [id, sessionId, projectId, title, createdAt, updatedAt]
       properties:
         id: { type: string }
         sessionId: { type: string, description: 1:1 gateway session（记账归属；工具调用经 x-anfogame-session 关联） }
+        projectId: { type: string, description: 所属项目（恒绑定） }
         title: { type: string }
         createdAt: { type: string, description: ISO 时间戳 }
         updatedAt: { type: string, description: ISO 时间戳 }
@@ -416,14 +711,17 @@ components:
     ChatThreadCreateBody:
       type: object
       additionalProperties: false
+      required: [projectId]
       properties:
         title: { type: string, minLength: 1, maxLength: 120 }
-    ChatThreadRenameBody:
+        projectId: { type: string, minLength: 1, description: 所属项目（必须存在且未归档） }
+    ChatThreadPatchBody:
       type: object
       additionalProperties: false
-      required: [title]
+      minProperties: 1
       properties:
         title: { type: string, minLength: 1, maxLength: 120 }
+        archived: { type: boolean, enum: [true], description: 归档（软删标记；无解除归档面） }
     ChatThreadSnapshotBody:
       type: object
       additionalProperties: false
@@ -457,31 +755,3 @@ components:
         agent: { type: [string, 'null'] }
         started_at: { type: string }
         ended_at: { type: [string, 'null'] }
-    ProjectInfo:
-      type: object
-      description: 项目实体（gateway ProjectRow 同构；工具 project_list/project_info 返回 data 内形状）
-      required: [id, name, path, createdAt, lastOpenedAt]
-      properties:
-        id: { type: string }
-        name: { type: string }
-        path: { type: string, description: 规范绝对路径（注册表 SSOT） }
-        createdAt: { type: string }
-        lastOpenedAt: { type: string }
-    ProjectCreateResult:
-      type: object
-      required: [project, importMs, smokeMs, filesCopied]
-      properties:
-        project: { $ref: '#/components/schemas/ProjectInfo' }
-        importMs: { type: integer }
-        smokeMs: { type: integer }
-        filesCopied: { type: integer }
-    TestRunResult:
-      type: object
-      required: [passed, failed, exitCode, durationMs, stdoutTail, stderrTail]
-      properties:
-        passed: { type: integer }
-        failed: { type: integer }
-        exitCode: { type: integer }
-        durationMs: { type: integer }
-        stdoutTail: { type: string }
-        stderrTail: { type: string }

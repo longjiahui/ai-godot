@@ -8,10 +8,14 @@ import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
+  /** 展示描述（可空 = 未填写；UI 编辑 null = 清空） */
+  description: text('description'),
   /** 绝对路径；本表内唯一 */
   path: text('path').notNull().unique(),
   createdAt: text('created_at').notNull(),
-  lastOpenedAt: text('last_opened_at').notNull()
+  lastOpenedAt: text('last_opened_at').notNull(),
+  /** 归档时间（软删标记；null = 活跃）。归档不级联；硬删除走 DELETE（级联 threads） */
+  archivedAt: text('archived_at')
 })
 
 export const sessions = sqliteTable('sessions', {
@@ -50,11 +54,15 @@ export const toolCalls = sqliteTable('tool_calls', {
 export const chatThreads = sqliteTable('chat_threads', {
   id: text('id').primaryKey(),
   sessionId: text('session_id').notNull(),
+  /** 所属项目（恒绑定；侧栏按项目分组与 reload 的事实源） */
+  projectId: text('project_id').notNull(),
   title: text('title').notNull(),
   /** AgentRuntimeStateSnapshot JSON 文本；无 run 过为 null */
   snapshot: text('snapshot'),
   createdAt: text('created_at').notNull(),
-  updatedAt: text('updated_at').notNull()
+  updatedAt: text('updated_at').notNull(),
+  /** 归档时间（软删标记；null = 活跃）。列表默认过滤；硬删除走 DELETE */
+  archivedAt: text('archived_at')
 })
 
 export type ProjectRow = typeof projects.$inferSelect

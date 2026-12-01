@@ -7,6 +7,7 @@ import { createStageRectGate } from './win32/stage-gate'
 import { launchGodotDemo, launchGodotProject, resolveGodotPaths } from './godot/launcher'
 import { logger } from './logger'
 import { ServiceError } from './errors'
+import { pickDirectory } from './dialogs'
 import { ChatService } from './chat/chat-service'
 import { ProjectService } from './projects/project-service'
 import { GatewayManager } from './gateway/manager'
@@ -17,8 +18,12 @@ import {
   isChatSendPayload,
   isEmbedPayload,
   isProjectCreatePayload,
+  isProjectPrecheckPayload,
   isProjectRefPayload,
+  isProjectSelectPayload,
+  isProjectUpdatePayload,
   isThreadCreatePayload,
+  isThreadListPayload,
   isThreadRefPayload,
   isThreadRenamePayload
 } from '../shared/ipc'
@@ -103,11 +108,18 @@ app.whenReady().then(() => {
     chat!.abort()
     return null
   })
-  handle(IPC.chatThreadsList, () => chat!.listThreads())
+  handle(IPC.chatThreadsList, (payload: unknown) => {
+    if (!isThreadListPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:list 载荷形状非法')
+    return chat!.listThreads(payload?.projectId !== undefined && payload.projectId !== '' ? { projectId: payload.projectId } : undefined)
+  })
   handle(IPC.chatThreadsNew, (payload: unknown) => {
     if (!isThreadCreatePayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:new 载荷形状非法')
-    const title = payload?.title !== undefined && payload.title !== '' ? payload.title : undefined
-    return chat!.newThread(title)
+    const title = payload.title !== undefined && payload.title !== '' ? payload.title : undefined
+    return chat!.newThread(payload.projectId, title)
+  })
+  handle(IPC.chatThreadsArchive, (payload: unknown) => {
+    if (!isThreadRefPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:archive 载荷形状非法')
+    return chat!.archiveThread(payload.threadId)
   })
   handle(IPC.chatThreadsSelect, (payload: unknown) => {
     if (!isThreadRefPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:select 载荷形状非法')
@@ -122,14 +134,35 @@ app.whenReady().then(() => {
     return chat!.deleteThread(payload.threadId)
   })
   handle(IPC.projectList, () => projects!.list())
+  handle(IPC.projectSelect, (payload: unknown) => {
+    if (!isProjectSelectPayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:select 载荷形状非法')
+    return projects!.select(payload.projectId)
+  })
   handle(IPC.projectCreate, (payload: unknown) => {
     if (!isProjectCreatePayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:create 载荷形状非法')
-    const targetPath = payload.path !== undefined && payload.path !== '' ? payload.path : undefined
-    return projects!.create(payload.name, targetPath)
+    return projects!.create(payload)
+  })
+  handle(IPC.projectUpdate, (payload: unknown) => {
+    if (!isProjectUpdatePayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:update 载荷形状非法')
+    return projects!.update(payload)
+  })
+  handle(IPC.projectArchive, (payload: unknown) => {
+    if (!isProjectRefPayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:archive 载荷形状非法')
+    return projects!.archive(payload.projectId)
+  })
+  handle(IPC.projectRegisterPrecheck, (payload: unknown) => {
+    if (!isProjectPrecheckPayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:register-precheck 载荷形状非法')
+    return projects!.precheckRegisterDir(payload.dir)
   })
   handle(IPC.projectTestRun, (payload: unknown) => {
     if (!isProjectRefPayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:test-run 载荷形状非法')
     return projects!.testRun(payload.projectId)
+  })
+  handle(IPC.dialogPickDirectory, (payload: unknown) => {
+    if (typeof payload !== 'object' || payload === null || typeof (payload as Record<string, unknown>)['title'] !== 'string') {
+      throw new ServiceError('E_DIALOG_BAD_PAYLOAD', 'dialog:pick-directory 载荷形状非法')
+    }
+    return pickDirectory((payload as { title: string }).title)
   })
 
   // 跟随矩形上报流：传输端时序门（streamId+seq 单调，乱序/重放丢弃）

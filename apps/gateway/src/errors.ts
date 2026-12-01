@@ -10,6 +10,8 @@ export const ErrorCode = {
   AuthRequired: 'E_AUTH_REQUIRED',
   /** 项目不存在（注册表查无此 id） */
   ProjectNotFound: 'E_PROJECT_NOT_FOUND',
+  /** 未指定 projectId 且 gateway 无全局选中项目（editor_start / test_run 的缺省解析失败） */
+  ProjectNotSelected: 'E_PROJECT_NOT_SELECTED',
   /** chat 会话（thread）不存在 */
   ChatThreadNotFound: 'E_CHAT_THREAD_NOT_FOUND',
   /** 项目目录已存在且非空 */
