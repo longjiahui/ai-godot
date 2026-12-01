@@ -42,6 +42,9 @@ const api = {
   appLaunchProject: (path: string): Promise<Envelope<ProjectMeta>> => ipcRenderer.invoke(IPC.appLaunchProject, { path }),
   /** 当前运行中的项目 id 列表（manager 运行中徽标） */
   appRunningProjects: (): Promise<Envelope<string[]>> => ipcRenderer.invoke(IPC.appRunningProjects),
+  /** 查询本窗项目配套当前状态（main 单源；workspace 窗刷新后重播用；非 workspace 窗返回 null） */
+  appCompanionStatusOf: (): Promise<Envelope<CompanionStatus | null>> =>
+    ipcRenderer.invoke(IPC.appCompanionStatusOf),
   /** 订阅项目配套状态流；返回取消订阅函数 */
   onCompanionStatus: (cb: (status: CompanionStatus) => void): (() => void) => {
     const listener = (_e: unknown, status: CompanionStatus): void => cb(status)

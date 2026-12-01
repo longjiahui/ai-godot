@@ -68,6 +68,7 @@ workspace 页通道（按 sender 窗口路由到所属配套会话）：
 | `chat:events` | send | ChatEvent 流（每事件恒带 threadId；按窗投递） |
 | `chat:threads:list/new/archive/select/rename/delete` | invoke | 会话 CRUD（恒绑定本窗项目；new 载荷 `{title?}`） |
 | `app:companion-status` | send | 项目配套状态（gateway/editor starting|ready|error + detail） |
+| `app:companion-status-of` | invoke | 查询本窗配套当前状态（main 单源重播：workspace 刷新/重载后回填；非 workspace 窗返回 null） |
 
 错误码（壳侧）：`E_GODOT_SPAWN_FAILED` / `E_GODOT_WINDOW_TIMEOUT` / `E_EMBED_FAILED` / `E_NOT_EMBEDDED` / `E_NO_COMPANION`（非 workspace 窗调用 workspace 级通道）/ `E_PLUGIN_PATCH_FAILED` / `E_TIMEOUT` / `E_GODOT_MISSING` 等——renderer 按 code 结构化分流，message 仅展示。（`E_WIN32_FAILED` 随 SetParent 样式手术方案移除。）
 
@@ -262,7 +263,7 @@ main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）�
 - **gateway HTTP chat-thread 面**：`POST/GET /chat-threads`（create 必带 projectId；list 默认过滤已归档、`?projectId=` 过滤）、`GET /chat-threads/:id`、`PUT /chat-threads/:id/snapshot`、`PATCH /chat-threads/:id`（{title?, archived?} 至少一项）、`DELETE /chat-threads/:id`，全部挂 token guard；body zod `.strict()`。契约模块 `src/http/api.ts`（body schema + DTO 类型）经包导出 `@anfogame/gateway/api` 供壳侧派生类型。app.ts 补 `onError` 统一映射：GatewayError → 200 + 错误信封，非业务错误 → 500 E_INTERNAL（日志留痕）。错误码全集见 openapi.yml EnvelopeError enum（新增 `E_PROJECT_NOT_SELECTED`：未指定 projectId 且无全局选中）。
 - **IPC 面（shared/ipc.ts SSOT）**：workspace 级 `chat:threads:list/new/archive/select/rename/delete` + `chat:send/abort/events` + `shell:embed/release/stage-rect/events`（全部按 sender 窗口路由到所属配套会话）；manager 级 `project:read-meta/create/update/precheck` + `app:launch-project/running-projects` + `dialog:pick-directory` + `app:companion-status`（send）。归档/删除在 run 进行中拒绝（`E_CHAT_RUNNING`）；切换会话 run 中允许（threadId 分流），仅归档/删除运行中会话在 renderer 侧前置禁用 + main fail-fast。
 - **manager 页数据面（composables/useLauncher.ts）**：项目清单 = localStorage 路径列表（`anfogame.project-paths`）+ 逐行 `project:read-meta`（磁盘事实源 project.json，失同步以磁盘为准）；添加 = 选目录 → precheck → 缺插件/补丁时确认安装 → 写 project.json + 入列；「移除出列表」即归档；启动按钮 = `app:launch-project`（重复启动聚焦已有窗）+ 运行中徽标（`app:running-projects`）。
-- **workspace 绑定（composables/useWorkspace.ts）**：projectId 取自窗口 query（不可切换）；`runningThreadId`（ChatEvent threadId 驱动）为侧栏运行指示单源；draft 占位会话生命周期（新建 → 首条消息 `chatThreadsNew()` 转正（gateway stamp 本窗项目）→ 切走清理）；配套状态徽标消费 `app:companion-status`（gateway/editor starting|ready|error）。
+- **workspace 绑定（composables/useWorkspace.ts）**：projectId 取自窗口 query（不可切换）；`runningThreadId`（ChatEvent threadId 驱动）为侧栏运行指示单源；draft 占位会话生命周期（新建 → 首条消息 `chatThreadsNew()` 转正（gateway stamp 本窗项目）→ 切走清理）；配套状态徽标消费 `app:companion-status`（gateway/editor starting|ready|error）。状态单源在 main（`CompanionSession.status`），renderer 重载后经 `app:companion-status-of` 拉取回填 + 订阅推送双保险——刷新/重载不再恒显 starting，关窗仍停配套（closed → dispose）。
 - **项目感知试玩（workspace GamePreview.vue，每窗独立 EmbedController）**：launcher 参数化（`launchGodotProject` 直启内核）；`EmbedController.embed(PlayTarget)` 恒收编本窗绑定项目（按配套项目目录直启带渲染实例并 `--wid` 收编，不经编辑器）；运行态与页面操作解耦（切会话不打断），floating 降级展示 reason，窗关闭随配套 dispose。stage div 经 stage-follow 帧采样上报矩形（M0 跟随链路复用；多窗各自独立 worker 与时序门）。
 - **mock 模式 thread 面**：内存假会话（单一 ephemeral，uniform renderer 契约），不触碰 gateway——mock 冒烟无需 gateway 就绪（但需 gateway spawn 以列表会话；见 smoke 脚本）。
 - **活体冒烟教训（chat-mock-smoke.mjs）**：CDP 端口随机化（9000-9999 择空闲）——固定端口的僵尸实例会截胡连接，让冒烟驱动一个主进程 IPC 已死的旧实例（症状：UI 在但 invoke 永不 resolve）；退出清理必须 `spawnSync` 同步树杀（异步 spawn + 立即 exit 竞态泄漏）。僵尸清理按可执行路径过滤（`Path -like '*ai-godot*'`），不按镜像名扫杀（R6 同精神）。

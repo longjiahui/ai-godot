@@ -11,7 +11,7 @@ import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { ServiceError } from './errors'
 import { logger } from './logger'
-import { IPC } from '../shared/ipc'
+import { IPC, type CompanionStatus } from '../shared/ipc'
 import { createWindow } from './window'
 import { GatewayManager } from './gateway/manager'
 import { ChatService } from './chat/chat-service'
@@ -49,6 +49,8 @@ export interface CompanionSession {
   gateway: GatewayManager
   /** 本窗 chat（会话/事件流按窗隔离；agent 工具作用域 = 本窗项目配套） */
   chat: ChatService
+  /** 配套当前状态（main 单源；广播与刷新重播都从这里取，避免两份事实） */
+  status: Omit<CompanionStatus, 'projectId'>
   /** 实机试玩目标（恒本窗项目） */
   playTarget: PlayTarget
   /** 实机收编（懒建：首个 embed invoke 时创建 rect worker 与跟随链） */
@@ -59,12 +61,7 @@ export interface CompanionSession {
 
 export interface CompanionEvents {
   /** 配套状态推送（IPC app:companion-status，广播全部窗口） */
-  onStatus(status: {
-    projectId: string
-    gateway: 'starting' | 'ready' | 'error'
-    editor: 'starting' | 'ready' | 'error'
-    detail: string | null
-  }): void
+  onStatus(status: CompanionStatus): void
 }
 
 export interface LaunchInput {
@@ -103,6 +100,16 @@ export class CompanionRegistry {
     return undefined
   }
 
+  /**
+   * 读取某窗口所属配套的当前状态（workspace 窗刷新/重载后的重播数据源）。
+   * main 是状态的唯一事实源：renderer 重载后丢的是本地投影，这里回填真实值。
+   */
+  statusOfWindow(win: BrowserWindow): CompanionStatus | null {
+    const session = this.byWindow(win)
+    if (session === undefined) return null
+    return { projectId: session.projectId, ...session.status }
+  }
+
   get(projectId: string): CompanionSession | undefined {
     return this.sessions.get(projectId)
   }
@@ -138,11 +145,7 @@ export class CompanionRegistry {
     })
     const godotPaths = this.godotPaths
 
-    let status: { gateway: 'starting' | 'ready' | 'error'; editor: 'starting' | 'ready' | 'error'; detail: string | null } = {
-      gateway: 'starting',
-      editor: 'starting',
-      detail: null
-    }
+    const status: CompanionSession['status'] = { gateway: 'starting', editor: 'starting', detail: null }
     const emit = (): void => this.events.onStatus({ projectId: input.projectId, ...status })
 
     let embedder: EmbedController | null = null
@@ -154,6 +157,7 @@ export class CompanionRegistry {
       projectName: input.projectName,
       window: null,
       gateway,
+      status,
       chat: new ChatService(gateway, (ev) => {
         if (session.window !== null && !session.window.isDestroyed()) {
           session.window.webContents.send(IPC.chatEvents, ev)
@@ -208,24 +212,27 @@ export class CompanionRegistry {
     void gateway
       .ensure()
       .then(async (client) => {
-        status = { ...status, gateway: 'ready' }
+        status.gateway = 'ready'
         emit()
         try {
           await client.callToolStrict('editor_start', {})
-          status = { ...status, editor: 'ready' }
+          status.editor = 'ready'
           emit()
           logger.info('companion editor ready', { projectId: input.projectId })
         } catch (e) {
           const detail = e instanceof ServiceError ? `${e.code}: ${e.message}` : String(e)
           logger.error('companion editor autostart failed', { projectId: input.projectId, detail })
-          status = { ...status, editor: 'error', detail }
+          status.editor = 'error'
+          status.detail = detail
           emit()
         }
       })
       .catch((e: unknown) => {
         const detail = e instanceof ServiceError ? `${e.code}: ${e.message}` : String(e)
         logger.error('companion gateway failed', { projectId: input.projectId, detail })
-        status = { gateway: 'error', editor: 'error', detail }
+        status.gateway = 'error'
+        status.editor = 'error'
+        status.detail = detail
         emit()
       })
 

@@ -42,6 +42,8 @@ export const IPC = {
   appLaunchProject: 'app:launch-project',
   /** send：main → renderer，项目配套状态流（gateway/editor starting|ready|error） */
   companionStatus: 'app:companion-status',
+  /** invoke：查询本窗项目配套当前状态（workspace 窗刷新/重载后重播 main 单源状态；无配套窗返回 null） */
+  appCompanionStatusOf: 'app:companion-status-of',
   /** invoke：查询当前运行中的项目 id 列表（manager 运行中徽标） */
   appRunningProjects: 'app:running-projects',
   /** invoke：原生目录选择（Electron showOpenDialog openDirectory+createDirectory）；返回绝对路径或 null */

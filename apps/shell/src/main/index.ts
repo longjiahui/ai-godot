@@ -147,6 +147,12 @@ app.whenReady().then(() => {
     return meta
   })
   handle(IPC.appRunningProjects, () => companion?.runningProjectIds() ?? [])
+  handleWithSender(IPC.appCompanionStatusOf, (_payload, event) => {
+    // 状态查询 best-effort：sender 非 workspace 窗 / 配套未建 → null（不抛业务错误）
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win === null) return null
+    return companion?.statusOfWindow(win) ?? null
+  })
 
   handle(IPC.dialogPickDirectory, (payload: unknown) => {
     if (typeof payload !== 'object' || payload === null || typeof (payload as Record<string, unknown>)['title'] !== 'string') {
