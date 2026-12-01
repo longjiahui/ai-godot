@@ -6,18 +6,18 @@
 ## 1. 仓库布局
 
 ```
-apps/shell          Electron 壳（electron-vite + Vue 3 + TS，M0 预览风险门）
-  src/main          主进程：窗口、Win32 收编、Godot 进程管理
+apps/shell          Electron 壳（electron-vite + Vue 3 + TS；M0 窗口收编 + M3 chat 骨架）
+  src/main          主进程：窗口、Win32 收编、Godot 进程管理、chat 编排（chat/）
   src/preload       contextBridge API（契约全部来自 src/shared）
-  src/renderer      Vue 界面：占位舞台 + 状态面板
+  src/renderer      Vue 界面：占位舞台 + 状态面板 + chat 面板（chat/）
   src/shared/ipc.ts IPC 通道与载荷的唯一契约（三端共享，零运行时依赖）
-  tests             vitest 纯函数单测
+  tests             vitest 纯函数单测（含 chat 投影/折叠/drift 契约）
 apps/gateway        Bun gateway（M1 地基）：聚合工具面唯一入口
   src/godotai       godot-ai TS 翻译层（capability/握手/WS 会话）
   src/editor        headless 编辑器看护（fail-fast E_EDITOR_DOWN）
   src/godot         项目生命周期 / test_run / 受限进程执行
   src/db            Drizzle schema + repos（projects/sessions/tool_calls，SQLite）
-  src/tools         工具注册表（MCP stdio 与 HTTP 两面共用 SSOT）
+  src/tools         工具注册表（MCP stdio 与 HTTP 两面共用 SSOT）；schemas.ts = 参数契约零依赖导出面（exports "./schema"，壳侧 createTool 派生源）
   src/http          Hono 聚合面（工具 + 只读审计 + /godot-ai/status）
   docs/protocol.md  上游 WS 协议规格（全部 file:line 引用）
 templates/minimal-2d 最小 2D 模板（可运行 + 含测试；gateway test_run 的判定源）
@@ -116,6 +116,17 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 | `ANFOGAME_GODOT_EXE` | 同壳 | Godot 二进制 |
 | `ANFOGAME_LOG_LEVEL` | `info` | gateway 日志等级（stderr JSON lines；stdout 是 MCP 协议通道，日志永不入内） |
 
+### 壳 · chat（M3）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ANFOGAME_CHAT_MODE` | `agent` | `mock` = P0 冒烟专用合成事件流（显式选择才进入，绝不作配置缺失的静默兜底）；其余非法值启动即抛 |
+| `ANFOGAME_CHAT_BASE_URL` | （未设） | OpenAI 兼容端点（MiniMax CN）；agent 模式必填 |
+| `ANFOGAME_CHAT_MODEL` | （未设） | 模型 id；agent 模式必填 |
+| `ANFOGAME_CHAT_API_KEY` | （未设） | API key；agent 模式必填（仅主进程持有，不进 renderer） |
+
+三项 chat 配置任一缺失：不在壳启动期阻塞，首次 `chat:send` 时抛 `E_CHAT_NOT_CONFIGURED` 业务错误由 renderer 结构化展示。
+
 ## 7. gateway（M1）
 
 ### 7.1 拓扑：gateway 接管 Python server 角色（R2 去化 Python 化落地）
@@ -149,3 +160,35 @@ renderer 侧 `EmbedStage` 用 ResizeObserver 持续上报占位 div 的 `getBoun
 - `project_create`：模板复制 → 注入 vendored 插件（单一字节来源）→ `--headless --import` → `--quit-after 120` boot 冒烟 → 全过才入库（失败留现场不静默清理）。目标路径监禁（R7）：相对锚定 projectsRoot；绝对路径禁入仓库受保护区；目录已存在且非空拒绝。jail 判定先 resolve 再 **realpath 规范化**（防符号链接/junction 写穿与 Win32 大小写别名；新建目录对最深存在祖先取 realpath）。
 - 模板约定（tests/README 同步）：`res://tests/test_runner.gd`（SceneTree 入口）+ `test_suite.gd`（断言套件）；结束行 `TESTS: <p> passed, <f> failed` + 退出码 0/1——`test_run` 判定 = 退出码 0 + TESTS 摘要 + `failed=0` + **`passed>0`**（无有效测试不给假绿）。`testScript` 强制 `res://` 项目内路径（映射 fs 后过 jail，防项目外任意 GDScript 执行）。子进程输出并发读取、各自有界保留尾部 64KB（超限丢头部，摘要恰在尾部；不做全量累计）。
 - **两条测试通道语义分明**：gateway `test_run`（自 spawn headless，模板约定，不依赖编辑器存活）与上游 `run_tests`（编辑器进程内，找 `McpTestSuite` 子类，带 300s budget 与缓存警告）。模板走前者；生成项目如采用 McpTestSuite 约定则两条皆可用。
+
+## 8. 壳内 chat（M3，P0 骨架已落地）
+
+选型与取舍见 [clineSDK.md](clineSDK.md) 与 [assistant-ui/vue.md](assistant-ui/vue.md)；此处只记已落地的机制。
+
+### 8.1 架构与数据流
+
+```
+main：ChatService（chat/chat-service.ts，mode: mock | agent）
+  agent   = Cline SDK Agent（@cline/agents 轻量 AgentRuntime，providerId=openai-compatible + 显式 MiniMax CN baseUrl）
+  mock    = 显式 ANFOGAME_CHAT_MODE=mock 的合成 ChatEvent 流（P0 冒烟专用）
+  ↓ SDK 事件经 projectAgentEvent（chat/events.ts 纯函数）投影为 IPC ChatEvent
+shared/ipc.ts：chat:send / chat:abort（invoke）+ chat:events（send）+ ChatEvent/ChatMessage 契约（三端 SSOT）
+  ↓
+renderer：自有 reactive store（ChatProjection）
+  applyChatEvent（chat/projection.ts 纯函数）折叠事件流 → ChatMessage[]
+  → createChatRuntime（chat/runtime.ts 隔离层）组 ExternalStoreAdapter → ExternalStoreRuntimeCore
+  → AssistantRuntimeImpl → RuntimeAdapter → AuiConfig → ChatPanel.vue primitives 渲染
+```
+
+### 8.2 机制与取舍
+
+- **契约 SSOT 双锚点**：工具参数 schema 的唯一来源是 gateway `src/tools/schemas.ts`（零运行时依赖，exports `./schema`）；registry 注册与壳侧 `buildGatewayTools`（chat/gateway-tools.ts）的 createTool 定义都从它派生，本地零复制。drift 由壳侧契约测试锁定（schema 逐键比较；SDK 固定剥离 `$schema` 元数据键，其余含 `additionalProperties:false` 原样保留）。工具 description 同样从 schemas.ts 的 `TOOL_DESCRIPTIONS` 派生。
+- **SDK 类型入口**：`AgentRuntimeEvent` / `AgentMessage` 从 `@cline/agents`（SDK 的实际类型源）导入，`@cline/sdk` 主入口不 re-export 这两个类型。
+- **zod 版本对齐**：createTool 的 zod 重载绑定 SDK 内部 zod@3 类型，壳用 JSON Schema 重载（`z.toJSONSchema`，壳与 gateway 同为 zod@4 同一实例）；运行时校验仍由 gateway zod `.strict()` 面承担。
+- **SDK bundle**：`@cline/sdk` ESM-only，main 段 `externalizeDepsPlugin({ exclude: ['@cline/sdk'] })` bundle 进 CJS 产物（P0 实测通过）；optional peer `posthog-node` 以 fail-fast stub alias 顶替（遥测显式关闭，stub 被构造即抛错）。
+- **免 React**：renderer 段 `react` alias 到 `@assistant-ui/tap/standalone-shim`（含 compiler-runtime），alias 仅进 renderer 段；产物实测无官方 react 包痕迹。
+- **投影 v1 覆盖面**：`run-started` / `assistant-text-delta` / `tool-started` / `tool-finished` / `run-finished` / `run-failed`；其余 SDK 事件显式忽略（投影为 null 不发送）。未知 run 终态 fail-fast 抛错，不静默归类。`tool-finished` 缺 result part 视为 SDK 协议违约抛错。
+- **折叠状态机违约面**：run 外事件、并发 run-started、重复 toolCallId、tool-result 先于 tool-call、无 run 时 run-finished——一律抛错由订阅方结构化展示（renderer `chatError`），不静默吞。用户消息不经事件流（main 不回显），发送路径直接 append。
+- **run 生命周期**：send 单飞（`E_CHAT_RUNNING`）；一切 run 有终态（completed/aborted/error），abort 路径以 `abortRequested` 标志区分中止与真错误；mock 流定时器在 send finally 与 dispose 双兜底清理，无永久 running。
+- **chat 配置惰性校验**：agent 模式三项 env 缺失时首次 send 抛 `E_CHAT_NOT_CONFIGURED`（业务错误），不在壳启动期阻塞窗口收编等非 chat 功能。
+- **渲染工具卡**：`ToolCard.vue`（`#tool-call` slot，`useAuiState(s => s.part)` 取 PartState）= P0 的 tool-fallback 等价物；v1 渲染 名称/状态/参数(argsText)/结果(折叠) 。

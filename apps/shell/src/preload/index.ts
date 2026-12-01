@@ -4,7 +4,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type EmbedResult, type Envelope, type ShellEvent, type StageRect } from '../shared/ipc'
+import { IPC, type ChatEvent, type EmbedResult, type Envelope, type ShellEvent, type StageRect } from '../shared/ipc'
 
 const api = {
   /** 启动 Godot demo 并收编其窗口 */
@@ -21,6 +21,18 @@ const api = {
     ipcRenderer.on(IPC.events, listener)
     return () => {
       ipcRenderer.removeListener(IPC.events, listener)
+    }
+  },
+  /** 发送一条用户消息（触发 agent run）；载荷形状由 main 端校验 */
+  chatSend: (text: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatSend, { text }),
+  /** 中止当前 run */
+  chatAbort: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatAbort),
+  /** 订阅 chat 事件流；返回取消订阅函数 */
+  onChatEvent: (cb: (ev: ChatEvent) => void): (() => void) => {
+    const listener = (_e: unknown, ev: ChatEvent): void => cb(ev)
+    ipcRenderer.on(IPC.chatEvents, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC.chatEvents, listener)
     }
   }
 }

@@ -12,10 +12,18 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "koffi": "^3.4.0"
+    "@anfogame/gateway": "workspace:*",
+    "@assistant-ui/core": "0.3.38",
+    "@assistant-ui/tap": "0.9.27",
+    "@assistant-ui/vue": "0.0.8",
+    "@cline/agents": "0.2.2",
+    "@cline/sdk": "0.2.2",
+    "koffi": "^3.4.0",
+    "zod": "^4.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/react": "19.3.3",
     "@vitejs/plugin-vue": "^6.0.11",
     "electron": "^45.5.0",
     "electron-vite": "^6.0.0",

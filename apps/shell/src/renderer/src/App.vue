@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import EmbedStage from './components/EmbedStage.vue'
+import ChatPanel from './chat/components/ChatPanel.vue'
 import type { EmbedResult, ShellEvent } from '../../shared/ipc'
 
 type Phase = 'idle' | 'launching' | 'embedded' | 'floating' | 'error'
@@ -96,18 +97,24 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
-    <main v-if="showStage" class="stage-wrap">
-      <EmbedStage>
-        <div v-if="phase === 'launching'" class="stage-hint">正在启动 Godot…</div>
-        <div v-else-if="phase === 'floating'" class="stage-hint stage-hint--warn">
-          收编失败（{{ floatingReason }}），已降级为浮动窗口
-        </div>
-      </EmbedStage>
-    </main>
+    <div class="body">
+      <main v-if="showStage" class="stage-wrap">
+        <EmbedStage>
+          <div v-if="phase === 'launching'" class="stage-hint">正在启动 Godot…</div>
+          <div v-else-if="phase === 'floating'" class="stage-hint stage-hint--warn">
+            收编失败（{{ floatingReason }}），已降级为浮动窗口
+          </div>
+        </EmbedStage>
+      </main>
 
-    <main v-else class="stage-wrap stage-wrap--empty">
-      <div class="empty-hint">点击「启动 demo」运行官方 platformer demo</div>
-    </main>
+      <main v-else class="stage-wrap stage-wrap--empty">
+        <div class="empty-hint">点击「启动 demo」运行官方 platformer demo</div>
+      </main>
+
+      <aside class="chat-wrap">
+        <ChatPanel />
+      </aside>
+    </div>
 
     <footer v-if="errorMessage || exitNote" class="statusbar">
       <span v-if="errorMessage" class="err">{{ errorMessage }}</span>
@@ -115,3 +122,21 @@ onBeforeUnmount(() => {
     </footer>
   </div>
 </template>
+
+<style scoped>
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.stage-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.chat-wrap {
+  width: 360px;
+  flex: 0 0 360px;
+  border-left: 1px solid var(--anfo-border, #3c3c44);
+  min-height: 0;
+}
+</style>

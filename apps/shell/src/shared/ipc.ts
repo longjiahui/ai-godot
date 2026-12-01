@@ -11,7 +11,13 @@ export const IPC = {
   /** send：renderer → main，占位 div 在内容区内的 DIP 矩形 */
   stageRect: 'shell:stage-rect',
   /** send：main → renderer，生命周期事件流 */
-  events: 'shell:events'
+  events: 'shell:events',
+  /** invoke：renderer → main，发送一条用户消息并启动 agent run */
+  chatSend: 'chat:send',
+  /** invoke：renderer → main，中止当前 run */
+  chatAbort: 'chat:abort',
+  /** send：main → renderer，chat 事件流（ChatEvent） */
+  chatEvents: 'chat:events'
 } as const
 
 /** 占位 div 矩形（renderer 内容区坐标，CSS px == DIP，zoomFactor 恒为 1）。 */
@@ -60,4 +66,60 @@ export function ok<T>(data: T): Envelope<T> {
 
 export function err(code: string, message: string): Envelope<never> {
   return { c: code, data: null, message }
+}
+
+/* ============================== chat（M3） ============================== */
+
+/** 一次 agent run 的终态：正常完成 / 被中止 / 出错。 */
+export type ChatRunStatus = 'completed' | 'aborted' | 'error'
+
+/**
+ * chat 事件流（main → renderer）：Cline SDK 事件经 main 投影后的 IPC 子集。
+ * v1 覆盖 text delta + tool-call 两类 + run 终态（vue.md §3）。
+ * renderer 的折叠状态机（applyChatEvent）以本类型为唯一输入。
+ */
+export type ChatEvent =
+  | { type: 'run-started' }
+  | { type: 'text-delta'; text: string }
+  | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }
+  | { type: 'tool-result'; toolCallId: string; output: unknown; isError: boolean }
+  | { type: 'run-finished'; status: ChatRunStatus; outputText: string; errorMessage: string | null }
+
+/** chat 消息 part：文本或工具调用（自有消息模型，UI 库仅作渲染器）。 */
+export interface ChatToolCallPart {
+  type: 'tool-call'
+  toolCallId: string
+  toolName: string
+  /** 入参的稳定 JSON 序列化（折叠更新时不变） */
+  argsText: string
+  /** 到达 tool-result 事件后填充 */
+  output: unknown
+  isError: boolean
+  /** run 未完成且无结果时为 true（渲染执行中状态） */
+  running: boolean
+}
+
+export type ChatMessagePart = { type: 'text'; text: string } | ChatToolCallPart
+
+/** chat 消息（renderer 自有 store 的行模型）。 */
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  parts: ChatMessagePart[]
+}
+
+/** 折叠投影的容器状态：消息列表 + run 游标（折叠状态机的工作状态，UI 只消费其投影）。 */
+export interface ChatProjection {
+  messages: ChatMessage[]
+  isRunning: boolean
+  /** 最近一次 error 终态的 errorMessage；run-started 时清空。 */
+  lastError: string | null
+  /** 当前 run 的 assistant 消息 id（isRunning=false 时为 null）——折叠状态机游标。 */
+  currentAssistantId: string | null
+}
+
+/** chat IPC 载荷校验：main 对 renderer send/invoke 载荷一律先验形状（不可信输入）。 */
+export function isChatSendPayload(v: unknown): v is { text: string } {
+  if (typeof v !== 'object' || v === null) return false
+  return typeof (v as Record<string, unknown>)['text'] === 'string'
 }

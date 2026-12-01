@@ -5,18 +5,20 @@ import { EmbedController } from './win32/embed'
 import { launchGodotDemo, resolveGodotPaths } from './godot/launcher'
 import { logger } from './logger'
 import { ServiceError } from './errors'
-import { IPC, err, ok, type Envelope, type StageRect } from '../shared/ipc'
+import { ChatService } from './chat/chat-service'
+import { IPC, err, ok, isChatSendPayload, type Envelope, type StageRect } from '../shared/ipc'
 
 let embedder: EmbedController | null = null
+let chat: ChatService | null = null
 
 /**
  * IPC invoke 统一包装：业务错误（ServiceError）映射为响应信封，
  * 非业务错误原样 rethrow 交运行时序列化回 renderer（fail-fast，不吞栈）。
  */
-function handle<R>(channel: string, fn: () => R | Promise<R>): void {
-  ipcMain.handle(channel, async () => {
+function handle<R>(channel: string, fn: (payload: unknown) => R | Promise<R>): void {
+  ipcMain.handle(channel, async (_event, payload: unknown) => {
     try {
-      return ok(await fn())
+      return ok(await fn(payload))
     } catch (e) {
       if (e instanceof ServiceError) return err(e.code, e.message)
       throw e
@@ -47,9 +49,21 @@ app.whenReady().then(() => {
     }
   })
 
+  chat = new ChatService((ev) => {
+    if (!win.isDestroyed()) win.webContents.send(IPC.chatEvents, ev)
+  })
+
   handle(IPC.embed, () => embedder?.embed())
   handle(IPC.release, () => {
     embedder?.release()
+    return null
+  })
+  handle(IPC.chatSend, (payload: unknown) => {
+    if (!isChatSendPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:send 载荷形状非法')
+    return chat!.send(payload.text)
+  })
+  handle(IPC.chatAbort, () => {
+    chat!.abort()
     return null
   })
 
@@ -66,6 +80,8 @@ app.whenReady().then(() => {
   win.on('closed', () => {
     embedder?.dispose()
     embedder = null
+    chat?.dispose()
+    chat = null
   })
 
   logger.info('shell ready')

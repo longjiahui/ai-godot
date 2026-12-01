@@ -1,0 +1,35 @@
+/**
+ * drift 契约测试（clineSDK.md P0-4）：shell 侧 createTool 定义必须与 gateway
+ * 工具契约 SSOT（@anfogame/gateway/schema）零 drift。
+ * schema 由 buildGatewayTools 直接引用（by construction），本测试防止未来引入本地复制。
+ */
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { TOOL_DESCRIPTIONS, TOOL_NAMES, TOOL_SCHEMAS } from '@anfogame/gateway/schema'
+import { buildGatewayTools, type GatewayToolExecutor } from '../src/main/chat/gateway-tools'
+
+const stubExecutor: GatewayToolExecutor = async () => {
+  throw new Error('stub executor 不应被调用（本测试只验证契约面）')
+}
+
+describe('gateway 工具面 drift 契约', () => {
+  const tools = buildGatewayTools(stubExecutor)
+  const byName = new Map(tools.map((t) => [t.name, t]))
+
+  it('工具名集合与 gateway TOOL_NAMES 精确一致（不多不少）', () => {
+    expect([...tools.map((t) => t.name)].sort()).toEqual([...TOOL_NAMES].sort())
+  })
+
+  it.each(TOOL_NAMES)('%s：inputSchema 与 gateway schema 的 JSON 形状零 drift', (name) => {
+    const tool = byName.get(name)
+    expect(tool, `工具 ${name} 缺失`).toBeDefined()
+    // SDK createTool 固定剥离 $schema 元数据键（其余形状原样保留，含 additionalProperties:false），
+    // 期望值同样剥离后比较——schema 结构面必须逐键一致
+    const { $schema: _omitted, ...expected } = z.toJSONSchema(TOOL_SCHEMAS[name])
+    expect(tool!.inputSchema).toEqual(expected)
+  })
+
+  it.each(TOOL_NAMES)('%s：description 与 gateway 契约一致', (name) => {
+    expect(byName.get(name)!.description).toBe(TOOL_DESCRIPTIONS[name])
+  })
+})

@@ -1,0 +1,88 @@
+/**
+ * renderer 折叠状态机测试：ChatEvent 流 → 自有消息模型（含违约 fail-fast 行为）。
+ */
+import { describe, expect, it } from 'vitest'
+import type { ChatEvent } from '../src/shared/ipc'
+import { applyChatEvent, appendUserMessage, createChatProjection } from '../src/renderer/src/chat/projection'
+
+function started(): ChatEvent {
+  return { type: 'run-started' }
+}
+
+describe('applyChatEvent 正常流', () => {
+  it('完整 run：text 合并 → tool-call → tool-result → run-finished', () => {
+    const s = createChatProjection()
+    applyChatEvent(s, started())
+    expect(s.isRunning).toBe(true)
+    expect(s.messages).toHaveLength(1)
+    expect(s.messages[0]?.role).toBe('assistant')
+
+    applyChatEvent(s, { type: 'text-delta', text: '你好' })
+    applyChatEvent(s, { type: 'text-delta', text: '，世界' })
+    applyChatEvent(s, { type: 'tool-call', toolCallId: 'c1', toolName: 'echo', input: { text: 'hi' } })
+    applyChatEvent(s, { type: 'text-delta', text: '再补充' })
+
+    const msg = s.messages[0]!
+    // text 合并到同一 part；tool part 追加；后续 text 新开 part
+    expect(msg.parts.map((p) => p.type)).toEqual(['text', 'tool-call', 'text'])
+    expect(msg.parts[0]).toEqual({ type: 'text', text: '你好，世界' })
+    const tool = msg.parts[1]
+    expect(tool).toMatchObject({ type: 'tool-call', toolCallId: 'c1', toolName: 'echo', running: true, argsText: '{"text":"hi"}' })
+
+    applyChatEvent(s, { type: 'tool-result', toolCallId: 'c1', output: { echoed: 'hi' }, isError: false })
+    expect(tool).toMatchObject({ output: { echoed: 'hi' }, isError: false, running: false })
+
+    applyChatEvent(s, { type: 'run-finished', status: 'completed', outputText: 'ok', errorMessage: null })
+    expect(s.isRunning).toBe(false)
+    expect(s.currentAssistantId).toBeNull()
+    expect(s.lastError).toBeNull()
+  })
+
+  it('user 消息 append 与 assistant run 互不干扰', () => {
+    const s = createChatProjection()
+    appendUserMessage(s, '跑测试')
+    expect(s.messages[0]).toMatchObject({ role: 'user', parts: [{ type: 'text', text: '跑测试' }] })
+    applyChatEvent(s, started())
+    expect(s.messages).toHaveLength(2)
+  })
+
+  it('error 终态写入 lastError；下一轮 run-started 清空', () => {
+    const s = createChatProjection()
+    applyChatEvent(s, started())
+    applyChatEvent(s, { type: 'run-finished', status: 'error', outputText: '', errorMessage: 'boom' })
+    expect(s.lastError).toBe('boom')
+    applyChatEvent(s, started())
+    expect(s.lastError).toBeNull()
+  })
+})
+
+describe('applyChatEvent 协议违约（fail-fast）', () => {
+  it('run 外 text-delta 抛错', () => {
+    const s = createChatProjection()
+    expect(() => applyChatEvent(s, { type: 'text-delta', text: 'x' })).toThrow(/run 之外/)
+  })
+
+  it('并发 run-started 抛错', () => {
+    const s = createChatProjection()
+    applyChatEvent(s, started())
+    expect(() => applyChatEvent(s, started())).toThrow(/run-started 在 run 进行中/)
+  })
+
+  it('重复 toolCallId 抛错', () => {
+    const s = createChatProjection()
+    applyChatEvent(s, started())
+    applyChatEvent(s, { type: 'tool-call', toolCallId: 'c1', toolName: 'echo', input: {} })
+    expect(() => applyChatEvent(s, { type: 'tool-call', toolCallId: 'c1', toolName: 'echo', input: {} })).toThrow(/toolCallId 重复/)
+  })
+
+  it('tool-result 先于 tool-call 抛错', () => {
+    const s = createChatProjection()
+    applyChatEvent(s, started())
+    expect(() => applyChatEvent(s, { type: 'tool-result', toolCallId: 'ghost', output: null, isError: false })).toThrow(/先于 tool-call/)
+  })
+
+  it('无 run 时 run-finished 抛错', () => {
+    const s = createChatProjection()
+    expect(() => applyChatEvent(s, { type: 'run-finished', status: 'completed', outputText: '', errorMessage: null })).toThrow(/无 run/)
+  })
+})
