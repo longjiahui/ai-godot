@@ -2,12 +2,13 @@
  * agent 快照 → renderer 消息投影（纯函数，零 electron 依赖，vitest 锁定）。
  * 消息历史 SSOT = gateway SQLite 的 AgentMessage 快照；UI 恢复从它派生，
  * 与事件投影（applyChatEvent）产出同一目标模型（ChatMessage）。
- * 覆盖面与事件投影一致：text + reasoning + tool-call（并入 tool-result）；image/file/media 忽略；
- * 宿主注入 user 消息（metadata.displayRole='system'，如 <hook_context> 技能索引）不投影。
+ * 覆盖面与事件投影一致：text + reasoning + tool-call（并入 tool-result）+ image（用户附件缩略）；
+ * file/media 忽略；宿主注入 user 消息（metadata.displayRole='system'，如 <hook_context> 技能索引）不投影。
  */
 
 import type { AgentMessage } from '@cline/agents'
-import type { ChatMessage, ChatMessagePart, ChatToolCallPart } from '../../shared/ipc'
+import { coerceImageMime } from './images'
+import type { ChatImagePart, ChatImageMime, ChatMessage, ChatMessagePart, ChatToolCallPart } from '../../shared/ipc'
 
 function stableArgs(args: unknown): string {
   try {
@@ -61,6 +62,23 @@ export function extractSnapshotMessages(snapshot: unknown): AgentMessage[] {
   })
 }
 
+/** 快照消息 metadata.imageNames 提取（string[] 收窄；缺失/形态非法 → 空数组）。 */
+function imageNamesOf(m: AgentMessage): string[] {
+  const meta: unknown = m.metadata
+  if (typeof meta !== 'object' || meta === null) return []
+  const v = (meta as Record<string, unknown>)['imageNames']
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+}
+
+/** 图片 part 的 mediaType 兜底（构造侧恒白名单 + dataUrl 前缀解析；两者皆失守按 png——理论不可达防御）。 */
+function imageMimeOf(image: string, declared: string | undefined): ChatImageMime {
+  const direct = coerceImageMime(declared)
+  if (direct !== null) return direct
+  const m = /^data:([^;,]+)/.exec(image)?.[1]
+  const fromUrl = coerceImageMime(m)
+  return fromUrl ?? 'image/png'
+}
+
 export function projectSnapshotMessages(messages: readonly AgentMessage[]): ChatMessage[] {
   const out: ChatMessage[] = []
   for (const m of messages) {
@@ -72,6 +90,9 @@ export function projectSnapshotMessages(messages: readonly AgentMessage[]): Chat
     for (const p of m.content) {
       if (p.type === 'tool-result') results.set(p.toolCallId, { output: p.output, isError: p.isError === true })
     }
+    // 附件名按本消息 image part 顺序对齐（send 构造时 metadata.imageNames 同序写入）
+    const imageNames = imageNamesOf(m)
+    let imageIdx = 0
     const parts: ChatMessagePart[] = []
     for (const p of m.content) {
       if (p.type === 'text') {
@@ -84,6 +105,18 @@ export function projectSnapshotMessages(messages: readonly AgentMessage[]): Chat
         const last = parts[parts.length - 1]
         if (last !== undefined && last.type === 'reasoning') last.text += p.text
         else parts.push({ type: 'reasoning', text: p.text })
+      } else if (p.type === 'image') {
+        // image 恒为 dataUrl string（send 构造归一化产物）；非 string/空串 = 异常快照形态，防御跳过
+        if (typeof p.image !== 'string' || p.image === '') continue
+        const part: ChatImagePart = {
+          type: 'image',
+          dataUrl: p.image,
+          mediaType: imageMimeOf(p.image, p.mediaType)
+        }
+        const name = imageNames[imageIdx]
+        if (name !== undefined) part.name = name
+        imageIdx += 1
+        parts.push(part)
       } else if (p.type === 'tool-call') {
         const result = results.get(p.toolCallId)
         const part: ChatToolCallPart = {
@@ -97,7 +130,7 @@ export function projectSnapshotMessages(messages: readonly AgentMessage[]): Chat
         }
         parts.push(part)
       }
-      // image / file / media / tool-result：不投影（result 已并入 tool-call 展示）
+      // file / media / tool-result：不投影（result 已并入 tool-call 展示；media 为模型生成媒体，另链路）
     }
     if (parts.length > 0) out.push({ id: m.id, role: m.role, parts })
   }

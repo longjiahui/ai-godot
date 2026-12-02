@@ -4,7 +4,7 @@
  * vitest 锁定（tests/chat-projection.test.ts）。
  */
 
-import type { ChatEvent, ChatMessage, ChatMessagePart, ChatProjection, ChatToolCallPart } from '../../../shared/ipc'
+import type { ChatEvent, ChatImagePart, ChatMessage, ChatMessagePart, ChatProjection, ChatToolCallPart } from '../../../shared/ipc'
 
 let seq = 0
 
@@ -30,9 +30,22 @@ export function beginLiveRun(state: ChatProjection): void {
   state.messages.push(msg)
 }
 
-/** 用户消息不经事件流（main 不回显），由发送路径直接 append。 */
-export function appendUserMessage(state: ChatProjection, text: string): void {
-  state.messages.push({ id: nextId('user'), role: 'user', parts: [{ type: 'text', text }] })
+/**
+ * 用户消息不经事件流（main 不回显），由发送路径直接 append；images = 附件缩略
+ * （发送路径用 objectURL/dataUrl 预览源，run 终态快照回填后由 dataUrl 替换）。
+ */
+export function appendUserMessage(state: ChatProjection, text: string, images?: readonly ChatImagePart[]): void {
+  const parts: ChatMessagePart[] = []
+  if (text !== '') parts.push({ type: 'text', text })
+  for (const img of images ?? []) {
+    parts.push({
+      type: 'image',
+      dataUrl: img.dataUrl,
+      mediaType: img.mediaType,
+      ...(img.name !== undefined ? { name: img.name } : {})
+    })
+  }
+  state.messages.push({ id: nextId('user'), role: 'user', parts })
 }
 
 function stableArgs(args: unknown): string {

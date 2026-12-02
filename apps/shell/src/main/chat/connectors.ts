@@ -142,7 +142,7 @@ export class ConnectorsStore {
           id: c.id,
           name: c.name,
           providerId: c.providerId,
-          customModels: c.models.filter((m) => !provider.models.includes(m)),
+          customModels: c.models.filter((m) => !provider.models.some((pm) => pm.id === m)),
           apiKeyCipher: this.cipher.encrypt(c.apiKey),
           baseUrl: c.baseUrl,
           enabled: c.enabled,
@@ -190,14 +190,14 @@ export class ConnectorsStore {
       let customModels: string[]
       if (v['customModels'] === undefined) {
         const legacy = typeof v['modelId'] === 'string' ? v['modelId'].trim() : ''
-        customModels = legacy !== '' && !provider.models.includes(legacy) ? [legacy] : []
+        customModels = legacy !== '' && !provider.models.some((pm) => pm.id === legacy) ? [legacy] : []
       } else if (Array.isArray(v['customModels']) && v['customModels'].every((x) => typeof x === 'string')) {
         customModels = [...new Set((v['customModels'] as string[]).map((m) => m.trim()).filter((m) => m !== ''))]
       } else {
         logger.warn('connector 条目 customModels 形态非法被跳过', { file: this.filePath })
         return null
       }
-      const models = [...new Set([...provider.models, ...customModels])]
+      const models = [...new Set([...provider.models.map((pm) => pm.id), ...customModels])]
       if (models.length === 0) {
         logger.warn('connector 条目无可用模型被跳过', { file: this.filePath })
         return null
@@ -259,8 +259,8 @@ export function buildConnectorRecord(
   if (baseUrl === null && provider.defaultBaseUrl === null) {
     throw new ServiceError('E_CONNECTOR_BAD_INPUT', `provider「${provider.label}」必须填写 baseUrl（该 provider 无默认端点）`)
   }
-  const customModels = input.customModels ?? existing?.models.filter((m) => !provider.models.includes(m)) ?? []
-  const models = [...new Set([...provider.models, ...customModels.map((m) => m.trim()).filter((m) => m !== '')])]
+  const customModels = input.customModels ?? existing?.models.filter((m) => !provider.models.some((pm) => pm.id === m)) ?? []
+  const models = [...new Set([...provider.models.map((pm) => pm.id), ...customModels.map((m) => m.trim()).filter((m) => m !== '')])]
   if (models.length === 0) {
     throw new ServiceError('E_CONNECTOR_BAD_INPUT', '至少需要一个可用模型（provider 目录清单或额外添加）')
   }

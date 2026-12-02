@@ -99,6 +99,20 @@ function providerLabel(providerId: string): string {
   return providers.value.find((p) => p.id === providerId)?.label ?? providerId
 }
 
+/**
+ * 所选模型的视觉（图片输入）能力：目录内模型按 vision 标注返回；
+ * 目录外（customModels 自填）/ provider 目录未加载 → null（未知，不提示——标注可能过时，
+ * 硬门控会误伤；端点报错由 fail-fast 结构化透出兜底）。
+ */
+function visionOf(pair: { connectorId: string; modelId: string } | null): boolean | null {
+  if (pair === null) return null
+  const connector = connectors.value.find((c) => c.id === pair.connectorId)
+  if (connector === undefined) return null
+  const provider = providers.value.find((p) => p.id === connector.providerId)
+  if (provider === undefined) return null
+  return provider.models.find((m) => m.id === pair.modelId)?.vision ?? null
+}
+
 export function useConnectors() {
   return {
     providers,
@@ -113,6 +127,7 @@ export function useConnectors() {
     saveConnector,
     removeConnector,
     toggleEnabled,
-    providerLabel
+    providerLabel,
+    visionOf
   }
 }

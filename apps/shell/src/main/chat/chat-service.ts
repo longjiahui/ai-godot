@@ -14,6 +14,9 @@
  *   + MCP server 工具（两层配置合并，`<server>__<tool>` 命名，per-server 连接隔离）
  *   + load_skill（skills 三根目录发现，beforeRun 每轮注入索引；见 mcp-config/mcp-controller/skills-controller）；
  *   gateway 是项目配套（boot 绑定本窗项目），工具面无 projectId 入参、作用域由 gateway 承担。
+ *   图片附件：send 载荷 images（path/dataUrl 判别）→ images.ts 归一化（magic bytes 嗅探 + 限额
+ *   fail-fast）→ AgentMessage(user) content 混排 image parts（统一 dataUrl；SDK/AI SDK 转
+ *   image_url 发多模态端点）；附件名随 metadata.imageNames 落快照（投影回显对齐）。
  *   Agent 每 send 重建（连接参数按次解析、发送时生效；构造廉价，MCP 控制器独立复用，
  *   历史快照 restore 播种零损失），所选连接失效抛 E_CHAT_NO_CONNECTOR、
  *   MCP 配置文件损坏抛 E_CHAT_MCP_CONFIG（fail-fast，不阻塞壳其余功能）。
@@ -29,6 +32,8 @@
 
 import os from 'node:os'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { Agent, Llms, createTool, parseMcpServerRegistration, type AgentTool } from '@cline/sdk'
 import type { AgentMessage } from '@cline/agents'
 import type { ChatThreadMetaDto } from '@anfogame/gateway/api'
@@ -37,6 +42,7 @@ import { logger } from '../logger'
 import type {
   ChatEvent,
   ChatRunStatus,
+  ChatSendImage,
   ChatThreadMeta,
   ChatThreadPayload,
   ConnectorSaveInput,
@@ -53,6 +59,7 @@ import type {
 import { projectAgentEvent, mapRunStatus } from './events'
 import { buildGatewayTools } from './gateway-tools'
 import { extractSnapshotMessages, firstUserTextFromHistory, projectSnapshotMessages } from './snapshot'
+import { normalizeSendImages } from './images'
 import { CHAT_THREAD_PLACEHOLDER_TITLE, titleFromText } from '../../shared/title'
 import { buildConnectorRecord, ConnectorsStore, maskApiKey, pickSendConnector, resolveConnectorBaseUrl, type ApiKeyCipher, type ConnectorRecord } from './connectors'
 import { providerDescriptorOf, PROVIDER_CATALOG } from './providers'
@@ -190,16 +197,21 @@ export class ChatService {
     return this.running
   }
 
-  /** 发送一条用户消息并驱动一次 run（连接+模型 = 载荷指定，发送时生效）；终态经 onEvent(run-finished) 通知。 */
-  async send(text: string, connectorId: string, modelId: string): Promise<void> {
+  /**
+   * 发送一条用户消息并驱动一次 run（连接+模型 = 载荷指定，发送时生效）；终态经 onEvent(run-finished) 通知。
+   * images：可选图片附件（path/dataUrl 判别；归一化与限额校验见 images.ts，fail-fast 先于 run 启动）。
+   */
+  async send(text: string, connectorId: string, modelId: string, images?: readonly ChatSendImage[]): Promise<void> {
     const trimmed = text.trim()
-    if (trimmed.length === 0) throw new ServiceError('E_CHAT_EMPTY', '消息为空')
+    const hasImages = images !== undefined && images.length > 0
+    // 契约层允许纯图消息（AgentMessage 可只含 image parts）；UI 层另行约束（composer 要求非空文本）
+    if (trimmed.length === 0 && !hasImages) throw new ServiceError('E_CHAT_EMPTY', '消息为空')
     if (this.running) throw new ServiceError('E_CHAT_RUNNING', '当前 run 进行中，请先中止或等待完成')
     this.running = true
     this.abortRequested = false
     try {
       if (this.mode === 'mock') await this.runMock(trimmed)
-      else await this.runAgent(trimmed, connectorId, modelId)
+      else await this.runAgent(trimmed, connectorId, modelId, images ?? [])
     } finally {
       this.running = false
       this.stopMockTimer()
@@ -632,9 +644,11 @@ export class ChatService {
     return created
   }
 
-  private async runAgent(text: string, connectorId: string, modelId: string): Promise<void> {
+  private async runAgent(text: string, connectorId: string, modelId: string, images: readonly ChatSendImage[]): Promise<void> {
     // 连接+模型解析前置（本地、廉价，先于 gateway ensure）：所选连接/模型不可用 → 结构化拒绝，不 spawn sidecar
     const { connector, modelId: resolvedModelId } = pickSendConnector(this.connectors.load().connectors, connectorId, modelId)
+    // 图片归一化同属本地廉价前置（读盘 + 嗅探 + 限额；fail-fast 先于 sidecar/agent 装配）
+    const { parts: imageParts, names: imageNames } = await normalizeSendImages(images, { readFile: (p) => readFile(p) })
     const client = await this.gateway.ensure()
     // 会话必须已建（renderer 在首条消息前经 chatThreadsNew(projectId) 转正 draft）：
     // 无线程即协议违约，fail-fast 不静默自动建（自动建无法归属项目，会破坏恒绑定不变式）
@@ -650,7 +664,17 @@ export class ChatService {
     let outputText = ''
     let errorMessage: string | null = null
     try {
-      const result = await agent.run(text)
+      // 用户消息构造（AgentRunInput 支持完整 AgentMessage，调用方自构 id/createdAt）：
+      // 图片统一 dataUrl 形态（images.ts 归一化产物；快照序列化安全）；附件名进 metadata.imageNames
+      // （自由字段，快照投影回显对齐用；宿主注入消息已有 metadata 先例）
+      const userMessage: AgentMessage = {
+        id: randomUUID(),
+        role: 'user',
+        createdAt: Date.now(),
+        content: [...(text !== '' ? [{ type: 'text' as const, text }] : []), ...imageParts],
+        ...(imageNames.length > 0 ? { metadata: { imageNames } } : {})
+      }
+      const result = await agent.run(userMessage)
       resultStatus = mapRunStatus(result.status)
       outputText = result.outputText
       errorMessage = result.error?.message ?? null

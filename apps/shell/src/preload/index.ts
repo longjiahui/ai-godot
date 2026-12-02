@@ -4,10 +4,11 @@
  * manager 页用项目/app 段；workspace 页用 chat/embed 段（同一 preload，按页面取用）。
  */
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC,
   type ChatEvent,
+  type ChatSendImage,
   type ChatThreadMeta,
   type ChatThreadPayload,
   type CompanionStatus,
@@ -67,9 +68,16 @@ const api = {
   },
 
   /* ----------------------------- workspace（chat / 实机） ----------------------------- */
-  /** 发送一条用户消息（触发 agent run；连接+模型 = connectorId/modelId 指定，发送时生效）；载荷形状由 main 端校验 */
-  chatSend: (text: string, connectorId: string, modelId: string): Promise<Envelope<null>> =>
-    ipcRenderer.invoke(IPC.chatSend, { text, connectorId, modelId }),
+  /** 发送一条用户消息（触发 agent run；连接+模型 = connectorId/modelId 指定，发送时生效；images = 图片附件，载荷形状由 main 端校验） */
+  chatSend: (text: string, connectorId: string, modelId: string, images?: ChatSendImage[]): Promise<Envelope<null>> =>
+    ipcRenderer.invoke(IPC.chatSend, {
+      text,
+      connectorId,
+      modelId,
+      ...(images !== undefined && images.length > 0 ? { images } : {})
+    }),
+  /** 本地 File 的绝对路径（Electron ≥32 renderer 无 File.path；文件选择/拖拽附件取路径用） */
+  getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   /** 中止当前 run */
   chatAbort: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatAbort),
   /** 订阅 chat 事件流；返回取消订阅函数 */

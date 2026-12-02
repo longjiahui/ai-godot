@@ -47,6 +47,15 @@
 - **遥测显式关闭**：posthog-node peerDep 与 OTel 导出器不启用。
 - **事件系统不可混用**：`Agent` 用 `subscribe()` + `"assistant-text-delta"` + `result.outputText`；ClineCore 用 `subscribe()` + `agent_event` 载荷 + `result.text`。
 
+### 4.2 图片输入链路（2026-12-03 落地，SDK 0.2.2 实测）
+
+- **消息模型原生支持**：`AgentMessage.content` 接受 `AgentImagePart = {type:'image', image: string | Uint8Array | ArrayBuffer | URL, mediaType?}`；`AgentRunInput = string | AgentMessage | readonly AgentMessage[]`——传完整 user 消息时 id/createdAt 由**调用方构造**（SDK 只浅拷贝原样入 transcript；string 输入才由 SDK 代构）。壳内 `chat-service.runAgent` 统一走消息形态（`randomUUID` + `Date.now()` + `metadata.imageNames` 附件名数组）。
+- **转换链（实证）**：`@cline/llms` 把 image part 原样映射 AI SDK v7 消息 part（v7 已弃用该 part 类型但自动转 file part，仅发 warning）→ ai 包 `convertToLanguageModelV4FilePart` 归一化（字符串先按 URL 解析：`data:`/http(s)；解析失败按 base64；Uint8Array/ArrayBuffer 内联）→ `@ai-sdk/openai-compatible` 产出标准 `{type:'image_url', image_url:{url:'data:<mime>;base64,<b64>'}}`。**远程 http URL 会被 AI SDK 下载转内联**（openai-compatible 默认 `supportedUrls` 为空），不走裸 URL。
+- **形态决策：全链统一 dataUrl string**（`images.ts` 归一化产物）：自带 mediaType、经 SDK data URL 校验路径完备；Uint8Array 经 JSON 快照序列化损坏（restore 后不可用），禁用。快照/restore/gateway PUT 机制零改动（image parts 原样入快照，后续每轮请求历史图片持续可见）。
+- **SDK 限额（providers.js 常量实测）**：MIME 白名单 png/jpeg/gif/webp；单图编码后 ≤5MB（5,242,880）/ 解码后 ≤6MB（6,291,456）；**单次模型请求累计媒体 ≤8MB（8,388,608）**。超限/类型不符/非法 base64 → **静默替换占位文本**（run 不中断、模型看不到图）——与 fail-fast 冲突，故壳 main 预检前置拦截（`E_CHAT_IMAGE_*` 结构化错误），限额常量 SSOT = `shared/ipc.ts CHAT_IMAGE_LIMITS`。
+- **已知取舍**：历史图片累计超 8MB 时 SDK 每请求静默占位替换超出部分（不炸 run，模型基于文本继续）——图片多轮堆叠的边界行为，产品量级内可接受；厂商端点自身限额（MiniMax 10MB/图、DeepSeek 32MB/图）均宽于 SDK，产品约束以 SDK 为准。
+- 模型能力门控：openai-compatible 通道下 SDK 不按模型拦图片（不支持的端点报 400 → 结构化错误透出）；产品面以 provider 目录 `vision` 标注做发送前提示（非硬门控）。
+
 ## 5. 风险与对策
 
 | # | 风险 | 对策 |

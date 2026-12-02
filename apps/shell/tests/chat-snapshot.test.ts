@@ -108,6 +108,59 @@ describe('projectSnapshotMessages（投影）', () => {
     expect(out[0]!.parts[0]).toEqual({ type: 'reasoning', text: 'ab' })
   })
 
+  it('image part 投影：dataUrl/mediaType 透传，name 按 metadata.imageNames 对齐（含文本混排顺序）', () => {
+    const out = projectSnapshotMessages([
+      msg(
+        'user',
+        [
+          { type: 'text', text: '看这两张图' },
+          { type: 'image', image: 'data:image/png;base64,AAAA', mediaType: 'image/png' },
+          { type: 'image', image: 'data:image/jpeg;base64,BBBB', mediaType: 'image/jpeg' }
+        ],
+        'u1',
+        { imageNames: ['一.png', '二.jpg'] }
+      )
+    ])
+    expect(out).toHaveLength(1)
+    expect(out[0]!.parts).toEqual([
+      { type: 'text', text: '看这两张图' },
+      { type: 'image', dataUrl: 'data:image/png;base64,AAAA', mediaType: 'image/png', name: '一.png' },
+      { type: 'image', dataUrl: 'data:image/jpeg;base64,BBBB', mediaType: 'image/jpeg', name: '二.jpg' }
+    ])
+  })
+
+  it('image part：imageNames 缺失/短于图数 → name 省略；mediaType 缺失 → dataUrl 前缀解析', () => {
+    const out = projectSnapshotMessages([
+      msg('user', [
+        { type: 'image', image: 'data:image/webp;base64,AAAA' },
+        { type: 'image', image: 'data:image/gif;base64,BBBB' }
+      ])
+    ])
+    expect(out[0]!.parts).toEqual([
+      { type: 'image', dataUrl: 'data:image/webp;base64,AAAA', mediaType: 'image/webp' },
+      { type: 'image', dataUrl: 'data:image/gif;base64,BBBB', mediaType: 'image/gif' }
+    ])
+    // imageNames 短于图数：仅有名可对齐的携带 name
+    const partial = projectSnapshotMessages([
+      msg('user', [{ type: 'image', image: 'data:image/png;base64,AAAA', mediaType: 'image/png' }], 'u2', {
+        imageNames: ['唯一.png']
+      })
+    ])
+    expect(partial[0]!.parts[0]).toMatchObject({ name: '唯一.png' })
+  })
+
+  it('image part 非 string / 空串（异常快照形态）→ 防御跳过不产出', () => {
+    const out = projectSnapshotMessages([
+      msg('user', [
+        { type: 'text', text: '仅文本可见' },
+        // 模拟违约快照（image 非 string）：构造侧恒 string，此处只验防御分支
+        { type: 'image', image: 12345 as unknown as string, mediaType: 'image/png' },
+        { type: 'image', image: '', mediaType: 'image/png' }
+      ])
+    ])
+    expect(out[0]!.parts).toEqual([{ type: 'text', text: '仅文本可见' }])
+  })
+
   it('完整往返：快照投影与空快照', () => {
     const snapshot = extractSnapshotMessages({
       messages: [

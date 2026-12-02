@@ -64,7 +64,7 @@ workspace 页通道（按 sender 窗口路由到所属配套会话）：
 | `shell:embed` / `shell:release` | invoke | 实机收编本窗项目 / 解除并按 PID 终止 Godot |
 | `shell:stage-rect` | send | 跟随 div 矩形上报流（streamId+seq 单调，latest-wins） |
 | `shell:events` | send | `embedded`/`floating`/`godot-exit` 生命周期事件 |
-| `chat:send` / `chat:abort` | invoke | 发送/中止 agent run |
+| `chat:send` / `chat:abort` | invoke | 发送/中止 agent run；send 载荷 `{text, connectorId, modelId, images?}`——images 为图片附件数组（`{path 或 dataUrl, mediaType, name}` 判别；限额与白名单 SSOT = `CHAT_IMAGE_LIMITS`，见 §8.6） |
 | `chat:events` | send | ChatEvent 流（每事件恒带 threadId；按窗投递） |
 | `chat:threads:list/new/archive/select/delete` | invoke | 会话 CRUD（恒绑定本窗项目；new 载荷 `{title?}`；改名无 IPC 面——标题落定单点在 main run 终态） |
 | `chat:mcp-servers` / `chat:skills` | invoke | agent 扩展状态：MCP 有效面（合并配置 × 连接状态）与技能列表（§8.5） |
@@ -258,7 +258,7 @@ main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）�
 - **终态单源**：`run-finished` / `run-failed` 事件不投影（0.2.2 实测 SDK 在 run 结束时既发事件又 resolve promise，双投影会造成终态双发）；ChatService 的 IPC 终态唯一来源 = `agent.run()` 返回值（`mapRunStatus` 映射，未知终态 fail-fast 抛错）与异常路径。
 - **abort 初始化窗口补刀**：SDK `abort()` 在其 `abortController` 创建前是静默 no-op（`execute` 异步初始化窗口，`send` 后立即 `abort` 会完整跑完 run——P0 实测）。事件流首个事件必在 controller 创建后发出，subscribe 回调对 `abortRequested` 幂等补刀保证早期 abort 落地。
 - **折叠状态机违约面**：run 外事件（含 reasoning-delta）、并发 run-started、重复 toolCallId、tool-result 先于 tool-call、无 run 时 run-finished——一律抛错由订阅方结构化展示，不静默吞。用户消息不经事件流（main 不回显），发送路径直接 append。thinking（M3 reasoning）段：尾随 reasoning part 累积、text 交错时分段（与快照投影同一语义）；渲染 = MessageReasoning（流式展开灰字 → 结束自动折叠「已思考」，可手动展开）。
-- **run 生命周期**：send 单飞（`E_CHAT_RUNNING`）；一切 run 有终态（completed/aborted/error），abort 路径以 `abortRequested` 标志区分中止与真错误；mock 流定时器在 send finally 与 dispose 双兜底清理，无永久 running。**run 进行中允许切换会话**：事件 threadId 与工具 session 归属锚定在途 run（`runState`），切会话只改视图；切回在途会话以附加续流模式重建 run 容器（`beginLiveRun`），run 结束后快照回填完整历史。归档/删除运行中会话仍拒绝（`E_CHAT_RUNNING`）。
+- **run 生命周期**：send 单飞（`E_CHAT_RUNNING`）；一切 run 有终态（completed/aborted/error），abort 路径以 `abortRequested` 标志区分中止与真错误；mock 流定时器在 send finally 与 dispose 双兜底清理，无永久 running。**run 进行中允许切换会话**：事件 threadId 与工具 session 归属锚定在途 run（`runState`），切会话只改视图；切回在途会话以附加续流模式重建 run 容器（`beginLiveRun`），run 结束后快照回填完整历史。归档/删除运行中会话仍拒绝（`E_CHAT_RUNNING`）。**draft 转正 ≠ 会话切换（2026-12-03 竞态根治）**：首条消息发送时 draft（`draft-*` id）被 gateway thread id 替换——useStageChat 的选中 watch 以单次转正标记短路重置分支，投影保持连续；否则装载 IPC 与在途 run 事件竞态，会把 run 容器从 messages 清掉（下个事件即 `E_CHAT_EVENT_INVALID`「当前 assistant 消息丢失」；mock 的 run-started 在 chatSend 处理器内同步发出，竞态必输；agent 模式下表现为用户消息被静默抹掉的隐性竞态）。
 - **editor_start 幂等**（boot 绑定后）：同项目已在运行 → 直接返回当前状态，不杀不重启（否则 agent 每轮调用 editor_start 都会重启编辑器，readiness 反复 importing/ready 刷屏）。
 - **chat 配置惰性校验**：agent 模式发送时所选连接不存在/停用（或无启用连接）→ `chat:send` 抛 `E_CHAT_NO_CONNECTOR`（业务错误，message 引导重选或 设置 → 连接），不在壳启动期阻塞窗口收编等非 chat 功能。发送期业务错误（未进 run）由 useStageChat 的 `sendError` 内联结构化展示，不进投影状态机（事件流违约守卫保持纯净）；无启用连接时输入区发送按钮前置禁用（UI 防呆 + main fail-fast 双保险）。
 - **渲染工具卡**：MessageToolCall.vue（`#tool-call` slot，`useAuiState(s => s.part)` 取状态面）= tool-fallback 等价物；渲染 名称/运行态/参数(argsText)/结果(截断 JSON，isError 红显) 。MessagePrimitiveParts 具名 slot（text/reasoning/tool-call）逐 part 渲染。
@@ -298,6 +298,19 @@ chat agent（轻量 `Agent`）的工具面从「gateway 聚合」扩为「gatewa
 - **IPC 面（shared/ipc.ts SSOT）**：`chat:mcp-servers`（有效面 `McpServerView[]`，mock 模式恒 `[]`）、`chat:skills`（`SkillView[]`）、`chat:mcp-config:get`（`{layer}` → 原始条目，坏条目不回显）、`chat:mcp-server:save/delete`（`{layer, name, entry}`）、`chat:agent-reload`；全部 workspace 级按 sender 窗路由。renderer 入口 = SessionSidebar footer「设置」按钮 → SettingDialog 的 MCP tab（有效面 + 两层 CRUD 表单；技能为独立只读 tab，重载按钮在 MCP tab 头）。
 - **边界**：v1 不支持 MCP OAuth（远程鉴权走 headers 手动带 token）；只桥接 tools（resources/prompts 不做）；mock 模式跳过全部扩展；`metadata`/`oauth` 等手工写入的 SDK 高级字段经 UI 重存会丢弃；MCP 配置不进 gateway MCP 面（外部 agent 驾驶者不吃这套配置）。
 - **验证**：无 LLM 单测 65 例（fake client factory 进程内测连接隔离/单飞/工具桥接、临时目录测配置与技能、契约 round-trip）；真实 stdio server + 真实 LLM 的活体验收显式触发（不入默认测试集）。
+
+### 8.6 chat 图片附件全链路（2026-12-03 落地）
+
+用户在 composer 附加图片（参考图/设计稿/截图反馈）发多模态模型；SDK 机制实证与限额见 [clineSDK.md §4.2](clineSDK.md)。
+
+- **数据流**：三入口（Paperclip 文件选择 / 拖拽到输入区 / Ctrl+V 粘贴截图）→ 附件暂存区（useStageChat 模块单源 `attachments`，与 onNew 共享）→ IPC `chat:send` 载 `images`（path 型 = 本地文件 main 读盘；dataUrl 型 = 剪贴板截图）→ main `chat/images.ts` 归一化 → `AgentMessage(user)` content 混排 image parts（**统一 dataUrl string**；`metadata.imageNames` 记附件名）→ `agent.run(userMessage)`（AgentRunInput 消息形态，id/createdAt 调用方构造）→ SDK/AI SDK 转 `image_url(data URL)` 发端点。快照/restore/gateway PUT 零机制改动（image parts 原样入快照，后续每轮请求历史图片持续可见）。
+- **归一化（chat/images.ts，纯函数 + readFile 注入）**：数量 ≤4；MIME 白名单 png/jpeg/gif/webp；**magic bytes 嗅探权威**（四种格式签名；与声明 mediaType 不符即 `E_CHAT_IMAGE_TYPE` 拒绝，防扩展名伪造——path 与 dataUrl 两分支同规则，dataUrl 分支 base64 严格 round-trip 校验）；编码 ≤5MB / 解码 ≤6MB（`E_CHAT_IMAGE_SIZE`）。限额常量 SSOT = `shared/ipc.ts CHAT_IMAGE_LIMITS`（renderer 前置校验与 main 域校验共源，双保险；main 是权威信任边界）。错误码族 `E_CHAT_IMAGE_COUNT/_TYPE/_SIZE/_READ/_BAD_DATA_URL`。
+- **归一化前置时机**：`runAgent` 在 `pickSendConnector` 之后、`gateway.ensure()` 之前完成（本地廉价校验先于 sidecar spawn，fail-fast 不留到 run 期）；`send` 空文本且无图才拒 `E_CHAT_EMPTY`（契约层允许纯图消息；UI 层 composer 要求非空文本——aui 空输入门控，纯图为后续增强项）。
+- **renderer 回显双路径**：发送路径 `appendUserMessage(state, text, images)` 本地 append（附件用 objectURL 预览源）；run 终态/切会话 `projectSnapshotMessages` 投影 image part → `ChatImagePart{dataUrl, mediaType, name?}`（name 按 `metadata.imageNames` 与消息内 image part 顺序对齐；异常形态防御跳过）→ aui `ImageMessagePart` → 用户气泡 `#image` slot 渲染缩略图（`MessageImage.vue`，max-h-40）。**objectURL 生命周期**：附件预览恒 objectURL（省一次 base64 内存拷贝；path 型与 dataUrl 型统一），在投影重置点（切会话重置 / loadHistory 快照回填替换消息后）统一回收——消息回填后渲染源已是 dataUrl；移除附件立即回收。**draft 转正重置 bug 顺手收敛**：promoteDraft 引起的 selectedSession.id 变化曾误触发 watch 会话切换分支清空投影（首条用户消息闪没到 run 终态回填才恢复）——`skipNextReset` 标志让转正走「身份替换、投影连续」。
+- **附件入口细节**：`webUtils.getPathForFile`（preload 暴露；Electron ≥32 renderer 无 File.path）取文件路径，剪贴板 File 无路径 → FileReader 转 dataUrl 型；拖拽只认图片类条目（非图片静默忽略不弹错）；粘贴含图片才接管（preventDefault 防占位内容入输入框，纯文本粘贴不拦截）；文件 input change 后清 value（同名重选）。
+- **provider 目录刷新（2026-12-03）与 vision 标注**：目录模型条目改 `{id, vision}` 形态（`ProviderModelView`；有效集运算在 connectors.ts 按 id 适配）。清单：MiniMax `MiniMax-M3.1-Flash`/`MiniMax-M3`（均视觉；M2.x 移除）；DeepSeek `deepseek-flash`（V4.1 原生视觉）/`deepseek-v4-pro`（文本；deepseek-chat/reasoner 已停用移除）；GLM `glm-5.4`/`glm-5.3-flash`（视觉）/`glm-5.3`（文本，与 5.4 的差异保留；4.x 全移除）。**vision 标注只作提示不作门控**（标注可能过时）：composer 有附件且所选模型目录标注无视觉 → 非阻塞警告行；customModels 自填/目录外模型不提示（`visionOf` 返回 null）；端点 400 由 fail-fast 结构化透出兜底。选择器与连接编辑面板 vision 模型带图片角标。存量连接旧模型发送被既有 `E_CHAT_NO_CONNECTOR`「模型清单已变更」结构化拒绝（重选即恢复，无新机制）。
+- **边界与取舍**：SDK 单请求累计媒体 8MB——历史图片堆叠超限时 SDK **静默占位替换**超出部分（run 不中断、模型看不到被替换的图；main 预检只拦单图/数量，不累计历史）；快照含 base64（≈1.33× 原图/图）全量覆盖自收敛，量级可接受，媒体库引用化（落盘 + restore 水合）留作量增后的增强；明确不做：视频输入（SDK 消息模型无 video part）、剪裁压缩、aui 原生 attachment 运行时、assistant 生成图。
+- **验证**：`chat-images.test.ts`（嗅探四格式 + 未知/过短、normalize 正反例：path/dataUrl 混排、伪造扩展名、超限、非法 base64/dataUrl、读盘失败、空入参、IPC 守卫 images 分支）；chat-snapshot/projection 扩展 image 投影与 append 用例；connectors 适配新目录形态 + vision 标注断言。真实多模态端点冒烟（deepseek-flash 单图）显式触发、不入默认测试集。
 
 ## 9. renderer 样式与对话框基建（原型阶段）
 

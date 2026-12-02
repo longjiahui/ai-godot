@@ -22,6 +22,14 @@ export function convertChatMessage(m: ChatMessage): ThreadMessageLike {
     content: m.parts.map((p) => {
       if (p.type === 'text') return { type: 'text' as const, text: p.text }
       if (p.type === 'reasoning') return { type: 'reasoning' as const, text: p.text }
+      // 图片附件：dataUrl 直通 aui ImageMessagePart.image（渲染源；objectURL 预览同受 <img> 支持）
+      if (p.type === 'image') {
+        return {
+          type: 'image' as const,
+          image: p.dataUrl,
+          ...(p.name !== undefined ? { filename: p.name } : {})
+        }
+      }
       const tool = p as ChatToolCallPart
       return {
         type: 'tool-call' as const,

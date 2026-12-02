@@ -10,10 +10,11 @@
  * 数据源 = useConnectors 单例（与输入区模型选择器共享同一份状态）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { LoaderCircle, PlugZap, Plus, X } from 'lucide-vue-next'
+import { Image as ImageIcon, LoaderCircle, PlugZap, Plus, X } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
 import { callShell, ShellError } from '@/lib/shell'
 import { useConnectors } from '@/composables/useConnectors'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -62,9 +63,12 @@ const testResult = ref<ConnectorTestResult | null>(null)
 const submitError = ref<string | null>(null)
 
 const activeProvider = computed(() => providers.value.find((p) => p.id === editing.value?.providerId) ?? null)
+/** 目录模型条目（id + vision 标注；勾选列表迭代用）。 */
 const providerModels = computed(() => activeProvider.value?.models ?? [])
+/** 目录模型 id 集（差集/展开等 string 运算用）。 */
+const providerModelIds = computed(() => providerModels.value.map((m) => m.id))
 /** 自定义模型（集合内非目录项）。 */
-const customModels = computed(() => editing.value?.models.filter((m) => !providerModels.value.includes(m)) ?? [])
+const customModels = computed(() => editing.value?.models.filter((m) => !providerModelIds.value.includes(m)) ?? [])
 const baseUrlPlaceholder = computed(() => {
   if (editing.value === null) return ''
   const def = activeProvider.value?.defaultBaseUrl ?? null
@@ -82,7 +86,7 @@ function emptyForm(): ConnectorForm {
   return {
     name: '',
     providerId: first?.id ?? '',
-    models: first?.models ? [...first.models] : [],
+    models: (first?.models ?? []).map((m) => m.id),
     customInput: '',
     apiKey: '',
     baseUrl: '',
@@ -127,7 +131,7 @@ function onProviderChange(next: unknown): void {
   const keep = customModels.value
   const id = String(next)
   editing.value.providerId = id
-  editing.value.models = [...(providers.value.find((p) => p.id === id)?.models ?? []), ...keep]
+  editing.value.models = [...(providers.value.find((p) => p.id === id)?.models ?? []).map((m) => m.id), ...keep]
 }
 
 function toggleModel(model: string, checked: boolean): void {
@@ -158,7 +162,7 @@ function payloadOf(form: ConnectorForm): ConnectorSaveInput {
     name: form.name.trim(),
     providerId: form.providerId,
     // 目录外部分 = 额外添加增量（目录清单项由 provider 目录 SSOT 承担，不落盘）
-    customModels: form.models.filter((m) => !(provider?.models.includes(m) ?? false)),
+    customModels: form.models.filter((m) => !(provider?.models.some((pm) => pm.id === m) ?? false)),
     ...(form.apiKey.trim() !== '' ? { apiKey: form.apiKey.trim() } : {}),
     ...(form.baseUrl.trim() !== '' ? { baseUrl: form.baseUrl.trim() } : { baseUrl: null }),
     enabled: form.enabled
@@ -245,9 +249,9 @@ onMounted(() => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col gap-3 text-sm">
-    <p v-if="loadError !== null" class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+    <Alert v-if="loadError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
       {{ loadError }}
-    </p>
+    </Alert>
 
     <!-- 列表（启用 Switch + 行内操作） -->
     <section class="flex flex-col">
@@ -321,24 +325,25 @@ onMounted(() => {
         <div v-if="providerModels.length > 0" class="flex flex-wrap gap-x-4 gap-y-1.5">
           <label
             v-for="m in providerModels"
-            :key="m"
+            :key="m.id"
             class="flex cursor-pointer items-center gap-1.5 font-mono text-xs"
           >
-            <Checkbox :model-value="editing.models.includes(m)" @update:model-value="(v) => toggleModel(m, v === true)" />
-            {{ m }}
+            <Checkbox :model-value="editing.models.includes(m.id)" @update:model-value="(v) => toggleModel(m.id, v === true)" />
+            {{ m.id }}
+            <ImageIcon v-if="m.vision" class="size-3 flex-none text-muted-foreground" aria-hidden="true" />
           </label>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge v-for="m in customModels" :key="m" variant="outline" class="gap-1 font-mono text-xs">
             {{ m }}
-            <button
-              type="button"
+            <Button
+              variant="link"
               :aria-label="`移除自定义模型 ${m}`"
-              class="ml-0.5 rounded-sm transition-colors hover:text-destructive"
+              class="h-auto ml-0.5 gap-0 rounded-md p-0 text-current hover:no-underline hover:text-destructive [&_svg]:size-3"
               @click="removeCustom(m)"
             >
-              <X class="size-3" />
-            </button>
+              <X />
+            </Button>
           </Badge>
           <div class="flex items-center gap-1.5">
             <Input
@@ -406,9 +411,9 @@ onMounted(() => {
         </span>
       </div>
 
-      <p v-if="submitError !== null" class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+      <Alert v-if="submitError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
         {{ submitError }}
-      </p>
+      </Alert>
 
       <div class="flex justify-end gap-2">
         <Button variant="outline" :disabled="submitting" @click="exitEdit">取消</Button>
@@ -419,8 +424,8 @@ onMounted(() => {
       </div>
     </div>
 
-    <p v-if="opError !== null" class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+    <Alert v-if="opError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
       {{ opError }}
-    </p>
+    </Alert>
   </div>
 </template>

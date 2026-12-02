@@ -172,7 +172,7 @@ app.whenReady().then(() => {
 
   handleWithSender(IPC.chatSend, (payload, event) => {
     if (!isChatSendPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:send 载荷形状非法')
-    return sessionOf(event).chat.send(payload.text, payload.connectorId, payload.modelId)
+    return sessionOf(event).chat.send(payload.text, payload.connectorId, payload.modelId, payload.images)
   })
   handleWithSender(IPC.chatAbort, (_payload, event) => {
     sessionOf(event).chat.abort()

@@ -223,7 +223,16 @@ export interface ChatToolCallPart {
   running: boolean
 }
 
-export type ChatMessagePart = { type: 'text'; text: string } | ChatReasoningPart | ChatToolCallPart
+/** chat 消息图片 part（用户消息附件缩略）：dataUrl 为渲染源（发送路径可为 objectURL 预览，run 终态快照回填后恒为 dataUrl）。 */
+export interface ChatImagePart {
+  type: 'image'
+  dataUrl: string
+  mediaType: ChatImageMime
+  /** 附件名（回显展示；快照投影时按 metadata.imageNames 对齐） */
+  name?: string
+}
+
+export type ChatMessagePart = { type: 'text'; text: string } | ChatReasoningPart | ChatToolCallPart | ChatImagePart
 
 /** chat 消息（renderer 自有 store 的行模型）。 */
 export interface ChatMessage {
@@ -242,15 +251,76 @@ export interface ChatProjection {
   currentAssistantId: string | null
 }
 
-/** chat IPC 载荷校验：main 对 renderer send/invoke 载荷一律先验形状（不可信输入）。 */
-export function isChatSendPayload(v: unknown): v is { text: string; connectorId: string; modelId: string } {
+/* ============================== chat 图片附件（send 载荷 + 限额 SSOT） ============================== */
+
+/**
+ * 图片附件限额（renderer 前置校验与 main 域校验共用单一来源）。
+ * 对齐 @cline/llms 0.2.2 实测限额（providers.js 常量 k1/ke/y1）：单图编码后 5MB / 解码后 6MB /
+ * 单次模型请求累计媒体 8MB——SDK 对超限图片是「静默占位文本」降级（run 不中断、模型看不到图），
+ * 与 fail-fast 冲突，故 main 在构造 AgentMessage 前预检拦截。maxCount 是产品上限（≤ 累计限额的合理值）。
+ */
+export const CHAT_IMAGE_LIMITS = {
+  /** 单次发送最大图片数 */
+  maxCount: 4,
+  /** 单图 base64 编码后字节上限（5,242,880 = 5MB） */
+  maxEncodedBytes: 5_242_880,
+  /** 单图解码后字节上限（6,291,456 = 6MB） */
+  maxDecodedBytes: 6_291_456,
+  /** MIME 白名单（与 SDK 白名单同集：png/jpeg/gif/webp） */
+  mimeWhitelist: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
+} as const
+
+/** 白名单 MIME（从限额常量派生，禁止手写重复）。 */
+export type ChatImageMime = (typeof CHAT_IMAGE_LIMITS.mimeWhitelist)[number]
+
+/** MIME 白名单判定（信任边界收窄）。 */
+export function isChatImageMime(v: unknown): v is ChatImageMime {
+  return typeof v === 'string' && (CHAT_IMAGE_LIMITS.mimeWhitelist as readonly string[]).includes(v)
+}
+
+/**
+ * chat:send 图片附件（判别 union）：
+ * - path 型：本地文件（文件选择/拖拽；main 读盘并做 magic bytes 嗅探，防扩展名伪造）；
+ * - dataUrl 型：粘贴/截图（renderer 已编码为 data URL；main 解析后同样嗅探复核）。
+ * mediaType 是声明值（renderer 按 File.type/扩展名归一化）；main 以嗅探结果为准，不符即结构化拒绝。
+ */
+export type ChatSendImage = { path: string; mediaType: ChatImageMime; name: string } | { dataUrl: string; mediaType: ChatImageMime; name: string }
+
+/** 载荷守卫：单个图片附件（path/dataUrl 二选一、mediaType 白名单、name 非空）。 */
+export function isChatSendImage(v: unknown): v is ChatSendImage {
   if (typeof v !== 'object' || v === null) return false
   const r = v as Record<string, unknown>
-  return (
-    typeof r['text'] === 'string' &&
-    typeof r['connectorId'] === 'string' && r['connectorId'] !== '' &&
-    typeof r['modelId'] === 'string' && r['modelId'] !== ''
-  )
+  if (typeof r['name'] !== 'string' || r['name'] === '') return false
+  if (!isChatImageMime(r['mediaType'])) return false
+  const path = r['path']
+  const dataUrl = r['dataUrl']
+  if (typeof path === 'string' && path !== '' && dataUrl === undefined) return true
+  if (typeof dataUrl === 'string' && dataUrl !== '' && path === undefined) return true
+  return false
+}
+
+/** chat IPC 载荷校验：main 对 renderer send/invoke 载荷一律先验形状（不可信输入）。 */
+export function isChatSendPayload(
+  v: unknown
+): v is { text: string; connectorId: string; modelId: string; images?: ChatSendImage[] } {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  if (
+    !(
+      typeof r['text'] === 'string' &&
+      typeof r['connectorId'] === 'string' &&
+      r['connectorId'] !== '' &&
+      typeof r['modelId'] === 'string' &&
+      r['modelId'] !== ''
+    )
+  ) {
+    return false
+  }
+  // images 可省略（无附件）；给值则须为非空数组、条数不超限、逐项形状合法（空数组视为冗余载荷拒绝）
+  const images = r['images']
+  if (images === undefined) return true
+  if (!Array.isArray(images) || images.length === 0 || images.length > CHAT_IMAGE_LIMITS.maxCount) return false
+  return images.every((x) => isChatSendImage(x))
 }
 
 /* ============================== chat 会话（thread） ============================== */
@@ -404,13 +474,23 @@ export function isMcpServerDeletePayload(v: unknown): v is { layer: McpConfigLay
 
 /* ============================== chat 模型连接（provider 目录 + connector CRUD） ============================== */
 
+/** provider 目录模型条目：id + 视觉（图片输入）能力标注。 */
+export interface ProviderModelView {
+  id: string
+  /**
+   * 目录声明该模型支持图片输入（原生多模态）。仅作发送前提示（非硬门控——标注可能过时，
+   * customModels 自填模型无标注 → 视为未知不提示；端点报错由 fail-fast 结构化透出兜底）。
+   */
+  vision: boolean
+}
+
 /** provider 目录投影（chat:providers:list 返回面；requestBody 等实现细节不进 IPC 面）。 */
 export interface ProviderView {
   id: string
   label: string
   /** null = 该 provider 无默认端点（connector 必填 baseUrl） */
   defaultBaseUrl: string | null
-  models: string[]
+  models: readonly ProviderModelView[]
   /** null = 必须手填模型 */
   defaultModelId: string | null
 }

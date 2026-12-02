@@ -61,6 +61,28 @@ describe('provider 白名单目录', () => {
     expect(() => providerDescriptorOf('nope')).toThrowError(ServiceError)
   })
 
+  it('模型条目为 {id, vision} 形态且 id 在目录内唯一；三家目录含视觉模型（2026-12 刷新清单）', () => {
+    for (const p of PROVIDER_CATALOG) {
+      expect(new Set(p.models.map((m) => m.id)).size).toBe(p.models.length)
+    }
+    // DeepSeek：deepseek-flash 原生视觉（V4.1）；deepseek-chat/reasoner 已停用不再列目录
+    const ds = providerDescriptorOf('deepseek').models
+    expect(ds.find((m) => m.id === 'deepseek-flash')?.vision).toBe(true)
+    expect(ds.find((m) => m.id === 'deepseek-v4-pro')?.vision).toBe(false)
+    expect(ds.some((m) => m.id === 'deepseek-chat')).toBe(false)
+    // GLM：5.4/5.3-flash 视觉、5.3 文本（与 5.4 的差异保留）；4.x 全移除
+    const glm = providerDescriptorOf('glm').models
+    expect(glm.find((m) => m.id === 'glm-5.4')?.vision).toBe(true)
+    expect(glm.find((m) => m.id === 'glm-5.3-flash')?.vision).toBe(true)
+    expect(glm.find((m) => m.id === 'glm-5.3')?.vision).toBe(false)
+    expect(glm.some((m) => m.id.startsWith('glm-4'))).toBe(false)
+    // MiniMax：M3.1-Flash / M3 均视觉；M2.x 移除
+    const mm = providerDescriptorOf('minimax-cn').models
+    expect(mm.find((m) => m.id === 'MiniMax-M3.1-Flash')?.vision).toBe(true)
+    expect(mm.find((m) => m.id === 'MiniMax-M3')?.vision).toBe(true)
+    expect(mm.some((m) => m.id === 'MiniMax-M2.5')).toBe(false)
+  })
+
   it('minimax 携带 reasoning_split 请求体扩展；目录均走 openai-compatible 直连面', () => {
     expect(providerDescriptorOf('minimax-cn').requestBody).toEqual({ reasoning_split: true })
     expect(PROVIDER_CATALOG.every((p) => p.providerId === 'openai-compatible')).toBe(true)
@@ -83,7 +105,7 @@ describe('buildConnectorRecord', () => {
     const rec = buildConnectorRecord(SAVE_MINIMAX, undefined, [])
     expect(rec.name).toBe('mm')
     expect(rec.models).toContain('MiniMax-M3')
-    expect(rec.models).toContain('MiniMax-M2.5') // 目录清单自动并入
+    expect(rec.models).toContain('MiniMax-M3.1-Flash') // 目录清单自动并入
     expect(rec.apiKey).toBe('sk-test-1234567890')
     expect(rec.baseUrl).toBe('https://api.minimax.cn/v1')
     expect(rec.id).toBeTruthy()
@@ -93,7 +115,7 @@ describe('buildConnectorRecord', () => {
     const custom = buildConnectorRecord({ ...SAVE_MINIMAX, providerId: 'custom', customModels: ['my-model', 'MiniMax-M3'], baseUrl: 'https://x/v1' }, undefined, [])
     expect(custom.models).toEqual(['my-model', 'MiniMax-M3'])
     const dedup = buildConnectorRecord({ ...SAVE_MINIMAX, customModels: ['MiniMax-M3'] }, undefined, [])
-    expect(dedup.models).toEqual(['MiniMax-M3', 'MiniMax-M2.5'])
+    expect(dedup.models).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M3'])
   })
 
   it('更新：留空 apiKey 保留原值；customModels 未传保留原增量；显式 false 落 enabled', () => {
@@ -112,7 +134,7 @@ describe('buildConnectorRecord', () => {
       [existing]
     )
     expect(updatedOff.enabled).toBe(false)
-    expect(updatedOff.models).toEqual(['MiniMax-M3', 'MiniMax-M2.5'])
+    expect(updatedOff.models).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M3'])
   })
 
   it('同名冲突 / 目录外 provider / 空 apiKey（新建）/ 空模型集 / custom 缺 baseUrl 一律拒绝', () => {
@@ -269,7 +291,7 @@ describe('ChatService connector 门面', () => {
   it('保存 → 列表（掩码回显 + 模型有效集投影 + enabled）→ 启停切换 → 删除', () => {
     const svc = makeService(dir)
     svc.saveConnector({ ...SAVE_MINIMAX, name: 'a' })
-    svc.saveConnector({ name: 'b', providerId: 'deepseek', customModels: ['deepseek-chat'], apiKey: 'sk-dddddddddddddd' })
+    svc.saveConnector({ name: 'b', providerId: 'deepseek', customModels: ['my-fine-tune'], apiKey: 'sk-dddddddddddddd' })
     const views = svc.connectorViews()
     expect(views).toHaveLength(2)
     expect(views.every((v) => v.enabled)).toBe(true)

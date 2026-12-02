@@ -66,6 +66,22 @@ describe('applyChatEvent 正常流', () => {
     expect(s.messages).toHaveLength(2)
   })
 
+  it('user 消息 append 带图片附件：text 在前、附件顺序保持、字段透传；无图省略 image part', () => {
+    const s = createChatProjection()
+    appendUserMessage(s, '看这张图', [
+      { type: 'image', dataUrl: 'blob:preview-1', mediaType: 'image/png', name: '一.png' },
+      { type: 'image', dataUrl: 'data:image/jpeg;base64,BBBB', mediaType: 'image/jpeg' }
+    ])
+    expect(s.messages[0]!.parts).toEqual([
+      { type: 'text', text: '看这张图' },
+      { type: 'image', dataUrl: 'blob:preview-1', mediaType: 'image/png', name: '一.png' },
+      { type: 'image', dataUrl: 'data:image/jpeg;base64,BBBB', mediaType: 'image/jpeg' }
+    ])
+    // 空文本 + 有图（契约层允许的纯图消息）：只产出 image parts
+    appendUserMessage(s, '', [{ type: 'image', dataUrl: 'blob:preview-2', mediaType: 'image/webp' }])
+    expect(s.messages[1]!.parts).toEqual([{ type: 'image', dataUrl: 'blob:preview-2', mediaType: 'image/webp' }])
+  })
+
   it('error 终态写入 lastError；下一轮 run-started 清空', () => {
     const s = createChatProjection()
     applyChatEvent(s, started())
