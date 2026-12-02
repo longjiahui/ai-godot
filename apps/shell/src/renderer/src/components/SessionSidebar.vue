@@ -141,7 +141,7 @@ async function openArchive(id: string, title: string): Promise<void> {
       <template v-else>暂无会话，点击「新建」开始。</template>
     </div>
 
-    <!-- 侧栏底部：设置（连接/MCP/技能）+ 主题切换居右（padding 自撑，不定义固定高）；主题选择持久化 localStorage -->
+    <!-- 侧栏底部：设置入口（padding 自撑，不定义固定高） -->
     <div class="flex flex-none items-center justify-end gap-1 p-3">
       <Tooltip>
         <TooltipTrigger as-child>
@@ -150,13 +150,8 @@ async function openArchive(id: string, title: string): Promise<void> {
             设置
           </Button>
         </TooltipTrigger>
-        <TooltipContent>设置（连接 / MCP / 技能）</TooltipContent>
+        <TooltipContent>设置（常规 / 连接 / MCP / 技能）</TooltipContent>
       </Tooltip>
-      <Button variant="ghost" class="h-6 gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground" @click="toggleTheme">
-        <Sun v-if="isDark" class="size-3.5" />
-        <Moon v-else class="size-3.5" />
-        {{ isDark ? '暗色' : '亮色' }}
-      </Button>
     </div>
   </aside>
 </template>

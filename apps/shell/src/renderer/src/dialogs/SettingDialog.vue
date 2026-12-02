@@ -6,8 +6,8 @@
 <script setup lang="ts">
 /**
  * 统一设置对话框（workspace 侧栏入口；shadcn-vue Dialog + Tabs 实现）：
- * 左侧竖排 tabs（连接 / MCP / 技能），内容区为三个自管数据装载的面板组件
- * （ConnectorsPanel / McpPanel / SkillsPanel——各自独立 IPC 装载，面板间零共享状态）。
+ * 左侧竖排 tabs（常规 / 连接 / MCP / 技能），内容区为各自管数据装载的面板组件
+ * （GeneralPanel / ConnectorsPanel / McpPanel / SkillsPanel——各自独立装载，面板间零共享状态）。
  * vite-dialogs-plugin 调用形态不变：挂载即开（open 恒 true），reka Dialog 的 Esc/遮罩关闭
  * 事件转发为 reject('dismiss')；面板破坏性操作均经 ConfirmDialog 二次确认。
  */
@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Scroll } from '@/components/anfo'
 import ConnectorsPanel from '@/components/settings/ConnectorsPanel.vue'
+import GeneralPanel from '@/components/settings/GeneralPanel.vue'
 import McpPanel from '@/components/settings/McpPanel.vue'
 import SkillsPanel from '@/components/settings/SkillsPanel.vue'
 
@@ -37,9 +38,10 @@ function onOpenChange(next: boolean): void {
         <DialogTitle>设置</DialogTitle>
       </DialogHeader>
 
-      <Tabs default-value="connectors" class="flex min-h-0 flex-1 gap-4">
+      <Tabs default-value="general" class="flex min-h-0 flex-1 gap-4">
         <!-- 左侧竖排 tab 栏 -->
         <TabsList class="flex h-auto w-24 flex-none flex-col items-stretch gap-0.5 bg-muted/50 p-1">
+          <TabsTrigger value="general" class="justify-start px-2 py-1.5 data-[state=active]:shadow-none">常规</TabsTrigger>
           <TabsTrigger value="connectors" class="justify-start px-2 py-1.5 data-[state=active]:shadow-none">连接</TabsTrigger>
           <TabsTrigger value="mcp" class="justify-start px-2 py-1.5 data-[state=active]:shadow-none">MCP</TabsTrigger>
           <TabsTrigger value="skills" class="justify-start px-2 py-1.5 data-[state=active]:shadow-none">技能</TabsTrigger>
@@ -47,6 +49,9 @@ function onOpenChange(next: boolean): void {
 
         <!-- 内容区（面板各自装载；TabsContent 由 reka 惰性挂载并保持已挂载状态，表单草稿跨 tab 保留） -->
         <Scroll class="min-h-0 min-w-0 flex-1" viewport-class="pr-1">
+          <TabsContent value="general" class="mt-0">
+            <GeneralPanel />
+          </TabsContent>
           <TabsContent value="connectors" class="mt-0">
             <ConnectorsPanel />
           </TabsContent>
