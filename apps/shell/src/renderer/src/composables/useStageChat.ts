@@ -117,10 +117,12 @@ watch(
     sendError.value = null
     if (id !== null && runningThreadId.value === id) {
       beginLiveRun(state)
-      sync()
-      return
+    } else {
+      void loadHistory()
     }
-    void loadHistory()
+    // 重置立即推送（在途续流与 loadHistory 分支各自还会再 sync）。此前重置后不 sync，
+    // draft 分支 loadHistory early-return → adapter 残留上一会话快照，新会话舞台显示旧消息。
+    sync()
   }
 )
 
