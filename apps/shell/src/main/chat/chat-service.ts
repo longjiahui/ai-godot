@@ -2,9 +2,12 @@
  * ChatService：壳内 chat agent 的主进程编排（M3）。
  *
  * - agent 模式：Cline SDK 轻量 Agent（providerId=openai-compatible + MiniMax CN 端点与模型写死），
- *   工具面 = gateway 聚合工具（经 GatewayClient HTTP 出站，结构化错误回传模型）；
+ *   工具面 = gateway 聚合工具（经 GatewayClient HTTP 出站，结构化错误回传模型）
+ *   + MCP server 工具（两层配置合并，`<server>__<tool>` 命名，per-server 连接隔离）
+ *   + load_skill（skills 三根目录发现，beforeRun 每轮注入索引；见 mcp-config/mcp-controller/skills-controller）；
  *   gateway 是项目配套（boot 绑定本窗项目），工具面无 projectId 入参、作用域由 gateway 承担。
- *   配置惰性构造（首次 send 时），缺 ANFOGAME_CHAT_API_KEY 抛 E_CHAT_NOT_CONFIGURED（fail-fast，不阻塞壳其余功能）。
+ *   配置惰性构造（首次 send 时），缺 ANFOGAME_CHAT_API_KEY 抛 E_CHAT_NOT_CONFIGURED、
+ *   MCP 配置文件损坏抛 E_CHAT_MCP_CONFIG（fail-fast，不阻塞壳其余功能）。
  *   gateway sidecar 同样惰性 ensure（每 workspace 实例独立 spawn，端口由壳分配）。
  * - mock 模式：显式 ANFOGAME_CHAT_MODE=mock 进入（P0 冒烟专用，合成 ChatEvent 流验证 IPC 全链），
  *   绝不作为配置缺失时的静默兜底；thread API 走内存假会话（不触碰 gateway）。
@@ -13,19 +16,40 @@
  *   全量 JSON，run 终态整体覆盖，自收敛）；agent.restore() 从快照播种，渲染投影由 snapshot.ts 派生。
  */
 
-import { Agent, createTool, type AgentTool } from '@cline/sdk'
+import os from 'node:os'
+import { Agent, createTool, parseMcpServerRegistration, type AgentTool } from '@cline/sdk'
 import type { AgentMessage } from '@cline/agents'
 import type { ChatThreadMetaDto } from '@anfogame/gateway/api'
 import { ServiceError } from '../errors'
 import { logger } from '../logger'
-import type { ChatEvent, ChatRunStatus, ChatThreadMeta, ChatThreadPayload, ProjectedChatEvent } from '../../shared/ipc'
+import type {
+  ChatEvent,
+  ChatRunStatus,
+  ChatThreadMeta,
+  ChatThreadPayload,
+  McpConfigLayer,
+  McpConfigPayload,
+  McpServerEntryDto,
+  McpServerView,
+  ProjectedChatEvent,
+  SkillView
+} from '../../shared/ipc'
 import { projectAgentEvent, mapRunStatus } from './events'
 import { buildGatewayTools } from './gateway-tools'
 import { extractSnapshotMessages, projectSnapshotMessages } from './snapshot'
+import { assertValidServerName, mcpConfigPath, readLayerEntries, writeLayerConfig } from './mcp-config'
+import { buildMcpController, type McpController } from './mcp-controller'
+import { SkillsController, skillsRoots } from './skills-controller'
 import type { GatewayClient } from '../gateway/client'
 import type { GatewayManager } from '../gateway/manager'
 
 export type ChatMode = 'mock' | 'agent'
+
+/** ChatService 构造依赖：gateway sidecar 生命周期 + boot 绑定项目路径（MCP 项目层配置与项目级 skills 根锚点）。 */
+export interface ChatServiceDeps {
+  gateway: GatewayManager
+  projectPath: string
+}
 
 /** MiniMax M3 接入（写死，先跑通；多模型抽象后续按需再加）。CN 端点 OpenAI 兼容面。 */
 const MINIMAX_BASE_URL = 'https://api.minimax.cn/v1'
@@ -82,8 +106,15 @@ function metaOf(dto: ChatThreadMetaDto): ChatThreadMeta {
 export class ChatService {
   private readonly mode: ChatMode
   private readonly gateway: GatewayManager
+  /** boot 绑定项目路径（MCP 项目层配置 `<项目>/.anfogame/mcp.json` 与项目级 skills 根锚点） */
+  private readonly projectPath: string
   private readonly onEvent: (ev: ChatEvent) => void
   private agent: Agent | null = null
+  /** MCP 控制器（agent 生命周期级；懒建，配置读取时抛 E_CHAT_MCP_CONFIG） */
+  private mcp: McpController | null = null
+  /** skills 控制器（run 生命周期级：每轮重扫，构造期绑定根目录） */
+  private readonly skills: SkillsController
+  private readonly homeDir = os.homedir()
   private running = false
   private abortRequested = false
   private mockTimer: ReturnType<typeof setInterval> | null = null
@@ -94,13 +125,15 @@ export class ChatService {
   /** mock 模式内存假会话（与 agent 模式同契约的 renderer 面，不触碰 gateway） */
   private mockThread: ChatThreadMeta
 
-  constructor(gateway: GatewayManager, onEvent: (ev: ChatEvent) => void) {
+  constructor(deps: ChatServiceDeps, onEvent: (ev: ChatEvent) => void) {
     this.mode = resolveMode()
-    this.gateway = gateway
+    this.gateway = deps.gateway
+    this.projectPath = deps.projectPath
     this.onEvent = onEvent
+    this.skills = new SkillsController(skillsRoots(this.projectPath, this.homeDir))
     const now = new Date().toISOString()
     this.mockThread = { id: MOCK_THREAD_ID, projectId: MOCK_PROJECT_ID, title: '新会话', createdAt: now, updatedAt: now }
-    logger.info('chat service ready', { mode: this.mode })
+    logger.info('chat service ready', { mode: this.mode, projectPath: this.projectPath })
   }
 
   get isRunning(): boolean {
@@ -135,12 +168,17 @@ export class ChatService {
     }
   }
 
-  /** 壳退出时清理；mock 定时器兜底不留悬挂句柄。 */
+  /** 壳退出时清理；mock 定时器兜底不留悬挂句柄；MCP manager dispose 终止其 spawn 的 stdio 子进程（R6）。 */
   dispose(): void {
     this.stopMockTimer()
     if (this.agent !== null) {
       this.agent.abort('shell-exiting')
       this.agent = null
+    }
+    if (this.mcp !== null) {
+      const mcp = this.mcp
+      this.mcp = null
+      void mcp.dispose()
     }
   }
 
@@ -293,14 +331,108 @@ export class ChatService {
     })
   }
 
+  /* ----------------------------- agent 扩展（MCP + skills） ----------------------------- */
+
+  /** MCP 控制器懒建单点（配置文件损坏在此抛 E_CHAT_MCP_CONFIG）。 */
+  private ensureMcp(): McpController {
+    if (this.mcp === null) this.mcp = buildMcpController(this.projectPath, this.homeDir)
+    return this.mcp
+  }
+
+  /** MCP 配置文件路径（layer 单点）。 */
+  private configPathOf(layer: McpConfigLayer): string {
+    return mcpConfigPath(layer, this.projectPath, this.homeDir)
+  }
+
+  /**
+   * MCP 有效面（chat:mcp-servers）：agent 模式触发单飞连接收敛后返回（设置对话框展示连接结果与错误）；
+   * mock 模式恒 []（P0 冒烟合成流不接扩展）。
+   */
+  async mcpServerViews(): Promise<McpServerView[]> {
+    if (this.mode === 'mock') return []
+    const mcp = this.ensureMcp()
+    await mcp.ensureConnected()
+    return mcp.statusViews()
+  }
+
+  /** skills 列表（chat:skills）：每调用重扫；坏技能隔离跳过（warn 留痕）。mock 模式恒 []。 */
+  async skillViews(): Promise<SkillView[]> {
+    if (this.mode === 'mock') return []
+    const { entries, skipped } = this.skills.list()
+    if (skipped.length > 0) {
+      logger.warn('chat skills 部分条目解析失败被跳过', { skipped: skipped.map((s) => s.dir) })
+    }
+    return entries.map((e) => ({
+      name: e.parsed.metadata.name,
+      description: e.parsed.metadata.description,
+      source: e.source
+    }))
+  }
+
+  /** 读取某层 MCP 原始配置（设置对话框编辑数据源；坏条目丢弃不回显）。 */
+  getMcpConfig(layer: McpConfigLayer): McpConfigPayload {
+    return { servers: readLayerEntries(this.configPathOf(layer)) }
+  }
+
+  /** 保存某层 MCP server：名字校验 → SDK 条目校验（保存即挡，不写入后失败）→ 原子写回 → 重建 agent。 */
+  saveMcpServer(layer: McpConfigLayer, name: string, entry: McpServerEntryDto): null {
+    this.assertNotRunning('保存 MCP server')
+    assertValidServerName(name)
+    // SDK 校验 SSOT 直通：条目必须被 parseMcpServerRegistration 接受才落盘（业务错误结构化映射）
+    try {
+      parseMcpServerRegistration(name, entry)
+    } catch (e) {
+      throw new ServiceError('E_CHAT_MCP_CONFIG', `MCP 条目不合法（${name}）: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    const filePath = this.configPathOf(layer)
+    const entries = readLayerEntries(filePath)
+    entries[name] = entry
+    writeLayerConfig(filePath, entries)
+    logger.info('mcp server saved', { layer, name })
+    this.rebuildAgent()
+    return null
+  }
+
+  /** 删除某层 MCP server：不存在拒绝（结构化）→ 原子写回 → 重建 agent。 */
+  deleteMcpServer(layer: McpConfigLayer, name: string): null {
+    this.assertNotRunning('删除 MCP server')
+    const filePath = this.configPathOf(layer)
+    const entries = readLayerEntries(filePath)
+    if (!(name in entries)) throw new ServiceError('E_CHAT_MCP_NOT_FOUND', `该层不存在 MCP server: ${name}（${layer}）`)
+    delete entries[name]
+    writeLayerConfig(filePath, entries)
+    logger.info('mcp server deleted', { layer, name })
+    this.rebuildAgent()
+    return null
+  }
+
+  /** 丢弃当前 agent 与 MCP 连接（chat:agent-reload；手工改配置文件后的生效入口）。 */
+  reloadAgent(): null {
+    this.assertNotRunning('重载 agent')
+    this.rebuildAgent()
+    return null
+  }
+
+  /** 重建收敛点：仅空闲态可进入（assertNotRunning 已挡）；历史 SSOT 是 gateway 快照（restore 每 run 重播种），重建零损失。 */
+  private rebuildAgent(): void {
+    this.agent = null
+    if (this.mcp !== null) {
+      const mcp = this.mcp
+      this.mcp = null
+      void mcp.dispose()
+    }
+  }
+
   /* ----------------------------- agent 模式 ----------------------------- */
 
   /**
-   * 惰性构造 Agent：缺 API key 抛 E_CHAT_NOT_CONFIGURED（业务错误 → renderer 结构化提示），
-   * 不在壳启动期阻塞非 chat 功能。工具面 = gateway 聚合工具；session 归属与 projectId 注入
-   * 按调用时的当前会话解析（构造时不绑定——会话可切换）。
+   * 惰性构造 Agent：缺 API key 抛 E_CHAT_NOT_CONFIGURED、MCP 配置损坏抛 E_CHAT_MCP_CONFIG
+   * （业务错误 → renderer 结构化提示），不在壳启动期阻塞非 chat 功能。
+   * 工具面 = gateway 聚合工具 + MCP server 工具（`<server>__<tool>`）+ load_skill；
+   * hooks.beforeRun 每轮重扫 skills 根目录注入 `<available_skills>` 索引（技能改动下一轮生效）。
+   * session 归属与 projectId 注入按调用时的当前会话解析（构造时不绑定——会话可切换）。
    */
-  private ensureAgent(client: GatewayClient): Agent {
+  private async ensureAgent(client: GatewayClient): Promise<Agent> {
     if (this.agent !== null) return this.agent
     const apiKey = envOr('ANFOGAME_CHAT_API_KEY', '')
     if (apiKey === '') {
@@ -309,20 +441,29 @@ export class ChatService {
         `chat 未配置：需要 ANFOGAME_CHAT_API_KEY（模型 ${MINIMAX_MODEL} @ ${MINIMAX_BASE_URL}，写死）`
       )
     }
+    const mcp = this.ensureMcp()
+    await mcp.ensureConnected()
+    const mcpTools: AgentTool[] = mcp.getTools()
     const created = new Agent({
       providerId: 'openai-compatible',
       modelId: MINIMAX_MODEL,
       apiKey,
       baseUrl: MINIMAX_BASE_URL,
-      tools: buildGatewayTools((name, args) =>
+      tools: [...buildGatewayTools((name, args) =>
         // run 进行中：session 归属锚定在途 run（切会话不影响在途工具记账）
         client.callTool(name, args, this.runState?.sessionId ?? this.thread?.sessionId ?? null)
-      ),
+      ), ...mcpTools, this.skills.buildLoadSkillTool()],
+      hooks: {
+        // run 生命周期级注入：每轮重扫 skills 根目录（无技能返回 undefined 不注入 hook context 消息）
+        beforeRun: () => this.skills.beforeRunHook()
+      },
       systemPrompt: [
         '你是 anfogame 壳内的游戏生成 agent，在「当前会话绑定的项目」上工作（gateway 配套已绑定该项目，无需提供项目 id）。',
         '工具面：',
         '- editor_start 启动该项目 headless 编辑器（godot-ai ops 后端）；editor_call 发插件命令（snake_case，契约见上游 docs/TOOLS.md：create_script/patch_script/write_file/create_scene/save_scene/ensure_action/bind_event/set_project_setting/run_project/stop_project/run_tests 等）；editor_status 查看护态；editor_stop 停止。',
         '- test_run 在该项目上自证测试通过（passed>0 且 failed=0；判定含退出码与 TESTS 摘要行）。',
+        '- MCP server 工具以「服务器名__工具名」命名（如 fetch__fetch），语义见各自 description；调用失败以结构化错误结果回传，可据此自纠。',
+        '- 每轮对话开头的 <available_skills> 是可用技能索引；需要遵循某技能的完整规范时，先调用 load_skill（name=技能名）加载全文再执行。',
         '生成游戏时分阶段产出：可运行 → 可玩 → 测试通过；路径操作严格限定在项目目录内（项目内文件一律 res:// 相径）。',
         '当前会话的全部工具调用会记账到 gateway 审计（session 归属当前 chat 会话）。'
       ].join('\n')
@@ -352,7 +493,7 @@ export class ChatService {
     // 无线程即协议违约，fail-fast 不静默自动建（自动建无法归属项目，会破坏恒绑定不变式）
     if (this.thread === null) throw new ServiceError('E_CHAT_NO_THREAD', '无当前会话：先新建会话再发送消息')
     const thread = this.thread
-    const agent = this.ensureAgent(client)
+    const agent = await this.ensureAgent(client)
     // 消息历史 SSOT = 快照：每次 run 前从会话历史播种（幂等——继续同一会话时即当前状态）
     agent.restore(thread.history)
     const runThreadId = thread.meta.id

@@ -5,7 +5,7 @@
  * footer = 主题切换（持久化）。run 进行中可自由切换会话（事件按 threadId 分流不串台，
  * 切回在途会话以附加模式续流）；仅归档/删除运行中会话被拒。
  */
-import { Archive, LoaderCircle, MessageSquarePlus, Moon, Sun } from 'lucide-vue-next'
+import { Archive, LoaderCircle, MessageSquarePlus, Moon, Settings, Sun } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
 import { useTheme } from '@/composables/useTheme'
 import { ShellError } from '@/lib/shell'
@@ -25,6 +25,11 @@ const { isDark, toggleTheme } = useTheme()
 
 function openNewSession(): void {
   createDraftSession()
+}
+
+/** MCP 与技能设置（agent 扩展配置；对话框自管装载/保存/重载全链） */
+function openMcpSettings(): void {
+  void dialogs.McpSettingsDialog()
 }
 
 async function openArchive(id: string, title: string): Promise<void> {
@@ -127,8 +132,16 @@ async function openArchive(id: string, title: string): Promise<void> {
       <template v-else>暂无会话，点击「新建」开始。</template>
     </div>
 
-    <!-- 侧栏底部：主题切换居右（padding 自撑，不定义固定高）；选择持久化 localStorage -->
-    <div class="flex flex-none items-center justify-end p-3">
+    <!-- 侧栏底部：MCP/技能设置 + 主题切换居右（padding 自撑，不定义固定高）；主题选择持久化 localStorage -->
+    <div class="flex flex-none items-center justify-end gap-1 p-3">
+      <button
+        class="inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+        title="MCP 与技能设置"
+        @click="openMcpSettings"
+      >
+        <Settings class="size-3.5" />
+        MCP
+      </button>
       <button
         class="inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
         @click="toggleTheme"

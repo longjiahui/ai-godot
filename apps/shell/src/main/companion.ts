@@ -162,11 +162,14 @@ export class CompanionRegistry {
       window: null,
       gateway,
       status,
-      chat: new ChatService(gateway, (ev) => {
-        if (session.window !== null && !session.window.isDestroyed()) {
-          session.window.webContents.send(IPC.chatEvents, ev)
+      chat: new ChatService(
+        { gateway, projectPath: input.projectPath },
+        (ev) => {
+          if (session.window !== null && !session.window.isDestroyed()) {
+            session.window.webContents.send(IPC.chatEvents, ev)
+          }
         }
-      }),
+      ),
       playTarget: { kind: 'project', projectPath: input.projectPath },
       ensureEmbed: () => {
         if (embedder === null || gate === null) {

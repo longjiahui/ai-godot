@@ -16,11 +16,16 @@ import {
   type Envelope,
   type FsChangedEvent,
   type FsNode,
+  type McpConfigLayer,
+  type McpConfigPayload,
+  type McpServerEntryDto,
+  type McpServerView,
   type ProjectCreateOutcome,
   type ProjectCreatePayload,
   type ProjectMeta,
   type ProjectPrecheck,
   type ShellEvent,
+  type SkillView,
   type StageRectReport
 } from '../shared/ipc'
 
@@ -86,6 +91,21 @@ const api = {
     ipcRenderer.invoke(IPC.chatThreadsRename, { threadId, title }),
   /** 删除会话 */
   chatThreadsDelete: (threadId: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatThreadsDelete, { threadId }),
+  /** chat agent 的 MCP 有效面（合并配置 + 连接状态；agent 模式触发单飞连接收敛后返回） */
+  chatMcpServers: (): Promise<Envelope<McpServerView[]>> => ipcRenderer.invoke(IPC.chatMcpServers),
+  /** chat agent 的 skills 列表（三根目录有效合并 + 来源标记） */
+  chatSkills: (): Promise<Envelope<SkillView[]>> => ipcRenderer.invoke(IPC.chatSkills),
+  /** 读取某层 MCP 原始配置（设置对话框编辑数据源） */
+  chatMcpConfigGet: (layer: McpConfigLayer): Promise<Envelope<McpConfigPayload>> =>
+    ipcRenderer.invoke(IPC.chatMcpConfigGet, { layer }),
+  /** 保存某层 MCP server（校验 + 写回 + 重建 agent） */
+  chatMcpServerSave: (layer: McpConfigLayer, name: string, entry: McpServerEntryDto): Promise<Envelope<null>> =>
+    ipcRenderer.invoke(IPC.chatMcpServerSave, { layer, name, entry }),
+  /** 删除某层 MCP server（写回 + 重建 agent） */
+  chatMcpServerDelete: (layer: McpConfigLayer, name: string): Promise<Envelope<null>> =>
+    ipcRenderer.invoke(IPC.chatMcpServerDelete, { layer, name }),
+  /** 丢弃当前 agent 与 MCP 连接，下次 send 重建（手工改配置文件后的生效入口） */
+  chatAgentReload: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatAgentReload),
   /** 实机收编（官方 --wid 机制）；payload 缺省 = 整项目运行，{scenePath} = 直跑项目内指定场景 */
   embed: (payload?: EmbedPayload): Promise<Envelope<EmbedResult>> => ipcRenderer.invoke(IPC.embed, payload ?? {}),
   /** 解除收编并停止 Godot 进程 */

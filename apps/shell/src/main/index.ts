@@ -23,6 +23,9 @@ import {
   isChatSendPayload,
   isDialogPickDirectoryPayload,
   isEmbedPayload,
+  isMcpConfigGetPayload,
+  isMcpServerDeletePayload,
+  isMcpServerSavePayload,
   isProjectCreatePayload,
   isPathRefPayload,
   isProjectUpdatePayload,
@@ -195,6 +198,24 @@ app.whenReady().then(() => {
   handleWithSender(IPC.chatThreadsDelete, (payload, event) => {
     if (!isThreadRefPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:delete 载荷形状非法')
     return sessionOf(event).chat.deleteThread(payload.threadId)
+  })
+  handleWithSender(IPC.chatMcpServers, (_payload, event) => sessionOf(event).chat.mcpServerViews())
+  handleWithSender(IPC.chatSkills, (_payload, event) => sessionOf(event).chat.skillViews())
+  handleWithSender(IPC.chatMcpConfigGet, (payload, event) => {
+    if (!isMcpConfigGetPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:mcp-config:get 载荷形状非法')
+    return sessionOf(event).chat.getMcpConfig(payload.layer)
+  })
+  handleWithSender(IPC.chatMcpServerSave, (payload, event) => {
+    if (!isMcpServerSavePayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:mcp-server:save 载荷形状非法')
+    return sessionOf(event).chat.saveMcpServer(payload.layer, payload.name, payload.entry)
+  })
+  handleWithSender(IPC.chatMcpServerDelete, (payload, event) => {
+    if (!isMcpServerDeletePayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:mcp-server:delete 载荷形状非法')
+    return sessionOf(event).chat.deleteMcpServer(payload.layer, payload.name)
+  })
+  handleWithSender(IPC.chatAgentReload, (_payload, event) => {
+    sessionOf(event).chat.reloadAgent()
+    return null
   })
   handleWithSender(IPC.embed, (payload, event) => {
     if (!isEmbedPayload(payload)) throw new ServiceError('E_EMBED_BAD_PAYLOAD', 'shell:embed 载荷形状非法')

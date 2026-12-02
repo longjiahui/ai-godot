@@ -34,6 +34,18 @@ export const IPC = {
   chatThreadsRename: 'chat:threads:rename',
   /** invoke：删除会话；载荷 {threadId} */
   chatThreadsDelete: 'chat:threads:delete',
+  /** invoke：chat agent 的 MCP 有效面（合并配置 + 连接状态；agent 模式下触发单飞连接收敛后返回） */
+  chatMcpServers: 'chat:mcp-servers',
+  /** invoke：chat agent 的 skills 列表（三根目录有效合并 + 来源标记） */
+  chatSkills: 'chat:skills',
+  /** invoke：读取某层 MCP 原始配置（设置对话框编辑数据源）；载荷 {layer} */
+  chatMcpConfigGet: 'chat:mcp-config:get',
+  /** invoke：保存某层 MCP server（校验 + 写回 + 重建 agent）；载荷 {layer, name, transport} */
+  chatMcpServerSave: 'chat:mcp-server:save',
+  /** invoke：删除某层 MCP server（写回 + 重建 agent）；载荷 {layer, name} */
+  chatMcpServerDelete: 'chat:mcp-server:delete',
+  /** invoke：丢弃当前 agent 与 MCP 连接，下次 send 重建（手工改配置文件后的生效入口） */
+  chatAgentReload: 'chat:agent-reload',
   /** invoke：读取项目元数据（<项目>/.anfogame/project.json）；载荷 {path}；缺 .anfogame 视为未登记 */
   projectReadMeta: 'project:read-meta',
   /** invoke：三模式创建项目（template/empty/register，判别载荷）；落目录 + project.json */
@@ -264,6 +276,124 @@ export function isThreadRenamePayload(v: unknown): v is { threadId: string; titl
   if (typeof v !== 'object' || v === null) return false
   const r = v as Record<string, unknown>
   return typeof r['threadId'] === 'string' && typeof r['title'] === 'string' && r['title'] !== ''
+}
+
+/* ============================== chat agent 扩展（MCP + skills） ============================== */
+
+/** MCP 配置层：项目 <项目>/.anfogame/mcp.json 或全局 ~/.anfogame/mcp.json（同名项目覆盖全局）。 */
+export type McpConfigLayer = 'project' | 'global'
+
+/** stdio transport DTO（与 @cline/sdk McpStdioTransportConfig 同构；对应关系由契约测试锁定）。 */
+export interface McpStdioTransportDto {
+  type: 'stdio'
+  command: string
+  args?: string[]
+  cwd?: string
+  env?: Record<string, string>
+}
+
+/** 远程 transport DTO（sse / streamableHttp；与 @cline/sdk 同名配置同构）。 */
+export interface McpRemoteTransportDto {
+  type: 'sse' | 'streamableHttp'
+  url: string
+  headers?: Record<string, string>
+}
+
+export type McpTransportDto = McpStdioTransportDto | McpRemoteTransportDto
+
+/**
+ * 某层 MCP 原始条目（编辑数据源 + 保存体）＝ 扁平 transport 形态 + 注册级字段
+ * （SDK parseMcpServerRegistration 直接接受；`timeout` 为 Cline settings 键，映射注册级 timeoutSeconds）。
+ */
+export interface McpStdioServerEntryDto extends McpStdioTransportDto {
+  disabled?: boolean
+  timeout?: number
+}
+
+export interface McpRemoteServerEntryDto extends McpRemoteTransportDto {
+  disabled?: boolean
+  timeout?: number
+}
+
+export type McpServerEntryDto = McpStdioServerEntryDto | McpRemoteServerEntryDto
+
+/** MCP 有效面单行（合并配置 × 连接状态；chat:mcp-servers 返回面）。 */
+export interface McpServerView {
+  name: string
+  /** 配置来源层（同名时项目覆盖全局，source 记胜出层） */
+  source: McpConfigLayer
+  transportType: string
+  disabled: boolean
+  status: 'connected' | 'connecting' | 'disconnected' | 'error'
+  toolCount: number
+  lastError: string | null
+}
+
+/** 技能列表行（chat:skills 返回面；SKILL.md 规范的 name+description 投影）。 */
+export interface SkillView {
+  name: string
+  description: string
+  /** 发现来源：项目 > ~/.anfogame/skills > ~/.agents/skills */
+  source: 'project' | 'anfogame' | 'agents'
+}
+
+/** 某层 MCP 原始配置（chat:mcp-config:get 返回面；编辑数据源）。 */
+export interface McpConfigPayload {
+  servers: Record<string, McpServerEntryDto>
+}
+
+function isMcpConfigLayer(v: unknown): v is McpConfigLayer {
+  return v === 'project' || v === 'global'
+}
+
+function isStringRecord(v: unknown): v is Record<string, string> {
+  if (typeof v !== 'object' || v === null) return false
+  return Object.values(v as Record<string, unknown>).every((x) => typeof x === 'string')
+}
+
+function isMcpTransportDto(v: unknown): v is McpTransportDto {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  if (r['type'] === 'stdio') {
+    const argsOk = r['args'] === undefined || (Array.isArray(r['args']) && (r['args'] as unknown[]).every((x) => typeof x === 'string'))
+    const cwdOk = r['cwd'] === undefined || typeof r['cwd'] === 'string'
+    const envOk = r['env'] === undefined || isStringRecord(r['env'])
+    return typeof r['command'] === 'string' && r['command'] !== '' && argsOk && cwdOk && envOk
+  }
+  if (r['type'] === 'sse' || r['type'] === 'streamableHttp') {
+    const headersOk = r['headers'] === undefined || isStringRecord(r['headers'])
+    return typeof r['url'] === 'string' && r['url'] !== '' && headersOk
+  }
+  return false
+}
+
+function isMcpServerEntryDto(v: unknown): v is McpServerEntryDto {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  const timeoutOk =
+    r['timeout'] === undefined ||
+    (typeof r['timeout'] === 'number' && Number.isInteger(r['timeout']) && r['timeout'] > 0)
+  const disabledOk = r['disabled'] === undefined || typeof r['disabled'] === 'boolean'
+  return isMcpTransportDto(r) && disabledOk && timeoutOk
+}
+
+/** 载荷守卫：{layer}。 */
+export function isMcpConfigGetPayload(v: unknown): v is { layer: McpConfigLayer } {
+  return typeof v === 'object' && v !== null && isMcpConfigLayer((v as Record<string, unknown>)['layer'])
+}
+
+/** 载荷守卫：{layer, name, entry}（name 非空、entry 判别校验）。 */
+export function isMcpServerSavePayload(v: unknown): v is { layer: McpConfigLayer; name: string; entry: McpServerEntryDto } {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return isMcpConfigLayer(r['layer']) && typeof r['name'] === 'string' && r['name'] !== '' && isMcpServerEntryDto(r['entry'])
+}
+
+/** 载荷守卫：{layer, name}（name 非空）。 */
+export function isMcpServerDeletePayload(v: unknown): v is { layer: McpConfigLayer; name: string } {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return isMcpConfigLayer(r['layer']) && typeof r['name'] === 'string' && r['name'] !== ''
 }
 
 /* ============================== 项目（项目即目录：元数据 = <项目>/.anfogame/project.json） ============================== */

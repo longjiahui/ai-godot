@@ -67,6 +67,8 @@ workspace 页通道（按 sender 窗口路由到所属配套会话）：
 | `chat:send` / `chat:abort` | invoke | 发送/中止 agent run |
 | `chat:events` | send | ChatEvent 流（每事件恒带 threadId；按窗投递） |
 | `chat:threads:list/new/archive/select/rename/delete` | invoke | 会话 CRUD（恒绑定本窗项目；new 载荷 `{title?}`） |
+| `chat:mcp-servers` / `chat:skills` | invoke | agent 扩展状态：MCP 有效面（合并配置 × 连接状态）与技能列表（§8.5） |
+| `chat:mcp-config:get` / `chat:mcp-server:save` / `chat:mcp-server:delete` / `chat:agent-reload` | invoke | MCP 配置 CRUD（`{layer, name, entry}`）与 agent 重建入口（§8.5） |
 | `app:companion-status` | send | 项目配套状态（gateway/editor starting|ready|error + detail） |
 | `app:companion-status-of` | invoke | 查询本窗配套当前状态（main 单源重播：workspace 刷新/重载后回填；非 workspace 窗返回 null） |
 
@@ -274,6 +276,19 @@ main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）�
 - **根治**：窗口手术整体挪出主线程——`win32/rect-worker.ts`（koffi FFI worker，electron-vite main 第二入口产物 out/main/rect-worker.js）+ `win32/rect-scheduler.ts`。主进程 user32.ts 仅保留只读查询（IsWindow/IsWindowVisible/EnumWindows——不发跨进程消息，安全），SetWindowPos 声明与调用只存在于 worker。
 - **调度器语义（单飞 mailbox，latest-wins）**：同一时刻至多一个手术在 worker 执行、至多一个最新任务在 inbox；in-flight 未归期间新 place 只覆盖 inbox（绝不排队堆积，背压天然收敛），ack 后派发 inbox 最新。**超时重建**：place 入口无条件卡死探测（in-flight 超 5s → 终止 worker 重建并派发 inbox；探测不能藏在 flush 成功路径内——in-flight 卡住时 flush 被单飞门拦下，探测会永不执行）；孤儿线程的迟到 ack 按任务 id 丢弃；重建后首次成功 ack 触发 `onRecovered` → `EmbedController.reapplyRect()` 重放当前矩形（抹平孤儿残留旧手术的一次性回归）。worker 只做 `IsWindow` 失效跳过，**不做挂起跳过**（§4.4 已知观察：对健康 --wid 窗口恒真，曾致跟随永久停止）。
 - **验收证据**：挂死猎手（scripts/hang-hunter.mjs，零 LLM）2×300s 心跳全绿（修复前 2-7s 即挂）；真实全链验收一次通过（含 demo 收编 + 项目试玩两次窗口手术）。
+
+### 8.5 agent 扩展：MCP server 工具 + skills（2026-12-02 落地）
+
+chat agent（轻量 `Agent`）的工具面从「gateway 聚合」扩为「gateway + MCP + load_skill」，配置 UI 挂 workspace 侧栏（McpSettingsDialog）。机制与取舍：
+
+- **配置面（chat/mcp-config.ts）**：Cline settings 兼容格式 `{ "mcpServers": { "<name>": 条目 } }`；条目 = 扁平 transport（stdio `{type,command,args?,cwd?,env?}` / `{type:'sse'|'streamableHttp',url,headers?}`）+ 注册级 `disabled?`/`timeout?`（settings 键 timeout → SDK 注册级 timeoutSeconds）。两层：项目 `<项目>/.anfogame/mcp.json` + 全局 `~/.anfogame/mcp.json`，**同名项目覆盖全局**。条目校验 SSOT = SDK `parseMcpServerRegistration`（本地零复制 schema；契约测试锁 shared DTO ↔ SDK round-trip）。写回 = temp 文件 + rename 原子替换。保存名三层防线：字符集受限、不含 `__`（SDK MCP 工具命名分隔符）、不与 gateway `TOOL_NAMES`/`load_skill` 冲突。
+- **连接面（chat/mcp-controller.ts）**：`InMemoryMcpManager` + `createDefaultMcpServerClientFactory`（stdio/SSE/streamableHttp）+ 每连通 server `createMcpTools`（工具名天然 `<server>__<tool>`，单次调用超时 30s）。**agent 生命周期级**：`ensureAgent`（首次 send）与 `chat:mcp-servers`（设置对话框）共享同一 `ensureConnected` 单飞；**per-server 隔离**——连接失败仅记 error 状态并跳过该 server 工具，其余照常（外部依赖天然可能挂；状态经 IPC 可见，不静默）。`disabled` server 不连接不产生工具。
+- **错误分界（fail-fast vs 隔离）**：配置文件 JSON/结构损坏 = `E_CHAT_MCP_CONFIG` fail-fast（首抛于 ensureAgent/配置读取，message 带文件路径）；单条目 schema 不合法 = 隔离进 invalid 清单，状态面以 `transportType: 'invalid'` 的 error 行可见；删除不存在的 server = `E_CHAT_MCP_NOT_FOUND`。
+- **skills（chat/skills-controller.ts）**：三根目录按优先级 `项目 .anfogame/skills` > `~/.anfogame/skills` > `~/.agents/skills`（用户通用技能库），同名先到先得。解析 SSOT = SDK `parseAgentSkillMarkdown`（Agent Skills 规范严格：frontmatter name+description 必填），坏技能隔离进 skipped + warn。**run 生命周期级**：`hooks.beforeRun` 每轮重扫磁盘，经 `appendContext` 注入 `<available_skills>` 索引（无技能不注入 hook context 消息）——技能改动下一轮 run 即生效，无需重建 agent；`load_skill` 工具调用时重扫读盘（新鲜读），名字监禁（首字符字母/数字 + 单段 slug，无路径穿越面）。
+- **重建语义（chat:agent-reload / 配置 save·delete）**：`assertNotRunning`（E_CHAT_RUNNING，与 thread 写操作同不变式）→ 写盘 → `agent = null` + 旧 manager `dispose()`（SDK 负责终止其 spawn 的 stdio 子进程，R6）→ 下次 send 重建。历史 SSOT = gateway 快照（`restore()` 每 run 重播种），重建零损失。手工改配置文件经对话框「重载配置」或重开 workspace 生效（无 fs watch）。
+- **IPC 面（shared/ipc.ts SSOT）**：`chat:mcp-servers`（有效面 `McpServerView[]`，mock 模式恒 `[]`）、`chat:skills`（`SkillView[]`）、`chat:mcp-config:get`（`{layer}` → 原始条目，坏条目不回显）、`chat:mcp-server:save/delete`（`{layer, name, entry}`）、`chat:agent-reload`；全部 workspace 级按 sender 窗路由。renderer 入口 = SessionSidebar footer「MCP」按钮 → McpSettingsDialog（有效面 + 两层 CRUD 表单 + 技能只读列表 + 重载）。
+- **边界**：v1 不支持 MCP OAuth（远程鉴权走 headers 手动带 token）；只桥接 tools（resources/prompts 不做）；mock 模式跳过全部扩展；`metadata`/`oauth` 等手工写入的 SDK 高级字段经 UI 重存会丢弃；MCP 配置不进 gateway MCP 面（外部 agent 驾驶者不吃这套配置）。
+- **验证**：无 LLM 单测 65 例（fake client factory 进程内测连接隔离/单飞/工具桥接、临时目录测配置与技能、契约 round-trip）；真实 stdio server + 真实 LLM 的活体验收显式触发（不入默认测试集）。
 
 ## 9. renderer 样式与对话框基建（原型阶段）
 

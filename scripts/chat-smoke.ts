@@ -12,6 +12,7 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { GatewayManager } from '../apps/shell/src/main/gateway/manager'
 import { ChatService } from '../apps/shell/src/main/chat/chat-service'
 import type { ChatEvent } from '../apps/shell/src/shared/ipc'
 
@@ -23,8 +24,19 @@ process.env.ANFOGAME_CHAT_BASE_URL = cfg.endpoint
 process.env.ANFOGAME_CHAT_MODEL = cfg.model
 process.env.ANFOGAME_CHAT_API_KEY = cfg.apiKey
 
+// 注意：本脚本为 P0-2 历史冒烟，gateway 依赖引入 ChatService 后未同步更新（send 需真实 gateway sidecar）。
+// 这里仅按当前构造签名机械对齐（占位 opts，不 ensure 不 spawn）；工具调用冒烟请在壳内活体执行。
+const gateway = new GatewayManager({
+  appRoot: import.meta.dir,
+  dbPath: join(import.meta.dir, '.chat-smoke-gateway.db'),
+  httpPort: 0,
+  wsPort: 0,
+  projectId: 'chat-smoke',
+  projectPath: import.meta.dir
+})
+
 const events: ChatEvent[] = []
-const svc = new ChatService((ev) => {
+const svc = new ChatService({ gateway, projectPath: import.meta.dir }, (ev) => {
   events.push(ev)
   const summary =
     ev.type === 'text-delta'
