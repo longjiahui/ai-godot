@@ -19,9 +19,13 @@ const emptyRef = computed(() => empty.value)
       </p>
     </div>
     <ThreadPrimitiveRoot v-else class="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
-      <ThreadPrimitiveMessages class="flex flex-col gap-4">
-        <MessageItem />
-      </ThreadPrimitiveMessages>
+      <!-- 实测：ThreadPrimitiveMessages（及其内部 provider 链）渲染 fragment，class 被丢弃——
+           flex/gap 必须挂真实包裹元素，消息行（MessagePrimitiveRoot 的 div）才是其子元素 -->
+      <div class="flex flex-col gap-6">
+        <ThreadPrimitiveMessages>
+          <MessageItem />
+        </ThreadPrimitiveMessages>
+      </div>
     </ThreadPrimitiveRoot>
   </div>
 </template>

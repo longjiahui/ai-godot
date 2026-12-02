@@ -39,10 +39,11 @@ function toggle(): void {
       <ChevronDown v-if="expanded" class="size-3" aria-hidden="true" />
       <ChevronRight v-else class="size-3" aria-hidden="true" />
     </button>
-    <pre
+    <!-- 展开态：左边框引用式降权（无底色），不与正文争视觉权重 -->
+    <div
       v-if="expanded"
-      class="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-sm bg-muted/40 px-2 py-1.5 font-sans text-[11px] leading-4 text-muted-foreground"
-      >{{ text }}</pre
+      class="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap border-l-2 border-primary/25 pl-2.5 text-[12px] leading-5 text-muted-foreground"
+      >{{ text }}</div
     >
   </div>
 </template>

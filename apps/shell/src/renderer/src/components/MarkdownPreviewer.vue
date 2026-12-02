@@ -18,14 +18,14 @@ const html = computed(() => renderMarkdown(props.source))
 
 <style scoped>
 .markdown-body {
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.65;
   color: var(--foreground);
   word-break: break-word;
 }
 
 .markdown-body :deep(p) {
-  margin: 0 0 0.5em;
+  margin: 0 0 0.6em;
 }
 
 .markdown-body :deep(p:last-child) {
@@ -36,8 +36,8 @@ const html = computed(() => renderMarkdown(props.source))
 .markdown-body :deep(h2),
 .markdown-body :deep(h3),
 .markdown-body :deep(h4) {
-  margin: 0.8em 0 0.4em;
-  font-size: 12px;
+  margin: 0.9em 0 0.45em;
+  font-size: 13px;
   font-weight: 600;
   color: var(--foreground);
 }
@@ -51,12 +51,17 @@ const html = computed(() => renderMarkdown(props.source))
 
 .markdown-body :deep(ul),
 .markdown-body :deep(ol) {
-  margin: 0.4em 0;
+  margin: 0.45em 0;
   padding-left: 1.4em;
 }
 
 .markdown-body :deep(li) {
-  margin: 0.15em 0;
+  margin: 0.2em 0;
+}
+
+.markdown-body :deep(strong) {
+  font-weight: 600;
+  color: var(--foreground);
 }
 
 .markdown-body :deep(code) {
@@ -64,12 +69,13 @@ const html = computed(() => renderMarkdown(props.source))
   border-radius: 3px;
   background: var(--muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .markdown-body :deep(pre) {
-  margin: 0.5em 0;
-  padding: 0.6em 0.8em;
+  margin: 0.6em 0;
+  padding: 0.7em 0.9em;
+  border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--muted);
   overflow-x: auto;
@@ -78,6 +84,35 @@ const html = computed(() => renderMarkdown(props.source))
 .markdown-body :deep(pre code) {
   padding: 0;
   background: transparent;
+  font-size: 12px;
+}
+
+.markdown-body :deep(table) {
+  margin: 0.6em 0;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.markdown-body :deep(th),
+.markdown-body :deep(td) {
+  border: 1px solid var(--border);
+  padding: 0.35em 0.6em;
+  text-align: left;
+}
+
+.markdown-body :deep(th) {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+.markdown-body :deep(hr) {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.markdown-body :deep(img) {
+  max-width: 100%;
 }
 
 .markdown-body :deep(blockquote) {

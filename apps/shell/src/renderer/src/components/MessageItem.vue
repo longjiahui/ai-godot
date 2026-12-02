@@ -9,7 +9,7 @@ import { computed } from 'vue'
 import { MessagePrimitiveRoot, MessagePrimitiveParts, useAuiState } from '@assistant-ui/vue'
 import MessageText from '@/components/MessageText.vue'
 import MessageReasoning from '@/components/MessageReasoning.vue'
-import MessageToolCall from '@/components/MessageToolCall.vue'
+import MessageToolCallGroup from '@/components/MessageToolCallGroup.vue'
 
 const message = useAuiState((s) => s.message)
 const isUser = computed(() => message.value?.role === 'user')
@@ -20,17 +20,21 @@ const isUser = computed(() => message.value?.role === 'user')
     class="flex flex-col gap-1"
     :class="isUser ? 'items-end' : 'items-start'"
   >
-    <div v-if="isUser" class="max-w-[85%] rounded-sm bg-accent px-3 py-2 text-xs text-accent-foreground">
+    <!-- 用户：右对齐 primary 色调气泡（方角，Lyra 基调） -->
+    <div
+      v-if="isUser"
+      class="max-w-[85%] rounded-sm bg-primary/10 px-3 py-2 text-xs leading-5 text-foreground ring-1 ring-inset ring-primary/25"
+    >
       <MessagePrimitiveParts>
         <template #text><MessageText /></template>
       </MessagePrimitiveParts>
     </div>
-    <!-- Parts 渲染 fragment，class 须挂真实包裹元素（否则丢弃 + Vue 告警） -->
-    <div v-else class="flex max-w-full flex-col gap-2 text-xs text-foreground">
+    <!-- agent：左对齐正文（Parts 渲染 fragment，class 须挂真实包裹元素） -->
+    <div v-else class="flex max-w-full flex-col gap-2.5 text-[13px] text-foreground">
       <MessagePrimitiveParts>
         <template #text><MessageText /></template>
         <template #reasoning><MessageReasoning /></template>
-        <template #tool-call><MessageToolCall /></template>
+        <template #tool-call><MessageToolCallGroup /></template>
       </MessagePrimitiveParts>
     </div>
   </MessagePrimitiveRoot>

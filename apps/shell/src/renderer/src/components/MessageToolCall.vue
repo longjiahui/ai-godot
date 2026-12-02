@@ -1,24 +1,41 @@
-<script setup lang="ts">
-/**
- * 工具调用卡：名称 + 入参（argsText 稳定 JSON）+ 结果（running 转圈 / 完成 / 失败）。
- * part 作用域由 MessagePrimitiveParts 的 #tool-call slot 提供（s.part，外部 store 状态面）。
- * 结果 JSON 截断展示（完整结果在 gateway 审计面可查——壳侧展示只求可读）。
- */
-import { computed } from 'vue'
-import { LoaderCircle, Wrench, TriangleAlert } from 'lucide-vue-next'
-import { useAuiState } from '@assistant-ui/vue'
-
-interface ToolCallPartView {
+<script lang="ts">
+/** 工具调用 part 渲染视图（external store 状态树 part 的投影形状）。 */
+export interface ToolCallPartView {
+  toolCallId?: string
   toolName?: string
   argsText?: string
   result?: unknown
   isError?: boolean
   status?: { type: string }
 }
+</script>
 
-const part = useAuiState((s) => s.part)
-const view = computed<ToolCallPartView>(() => (part.value ?? {}) as ToolCallPartView)
+<script setup lang="ts">
+/**
+ * 单条工具调用（无框融入消息流）：状态化头行（执行中 spinner / 成功绿勾 / 失败红警示）+ tool 名。
+ * 入参默认折叠（点头行展开/收起）；无参数（空串或 {}）不渲染入参区、头行不可点。
+ * 结果 JSON 截断展示（完整结果在 gateway 审计面可查——壳侧展示只求可读）。
+ * 数据经 props 传入（组渲染逐条传 part）；part 作用域版见 MessageToolCallGroup（s.message 面取数）。
+ */
+import { computed, ref } from 'vue'
+import { ChevronDown, ChevronRight, CircleCheck, LoaderCircle, TriangleAlert } from 'lucide-vue-next'
+
+const props = defineProps<{ part: ToolCallPartView }>()
+
+const view = computed(() => props.part)
 const running = computed(() => view.value.status?.type === 'running')
+const argsText = computed(() => view.value.argsText ?? '')
+/** 无参数 = 空串或空对象字面量（argsText = JSON.stringify(input)，事件流/快照两路径一致）。 */
+const hasArgs = computed(() => {
+  const t = argsText.value.trim()
+  return t !== '' && t !== '{}'
+})
+const argsOpen = ref(false)
+
+function toggleArgs(): void {
+  if (hasArgs.value) argsOpen.value = !argsOpen.value
+}
+
 const resultText = computed(() => {
   const r = view.value.result
   if (r === undefined) return null
@@ -32,24 +49,35 @@ const resultText = computed(() => {
 </script>
 
 <template>
-  <div data-testid="tool-card" class="w-full rounded-sm border border-border/70 bg-muted/30 px-2 py-1.5">
-    <div class="flex items-center gap-1.5">
-      <Wrench v-if="!running" class="size-3 flex-none text-muted-foreground" aria-hidden="true" />
-      <LoaderCircle v-else class="size-3 flex-none animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
-      <span class="truncate text-[11px] font-medium text-foreground">{{ view.toolName ?? 'tool' }}</span>
-      <TriangleAlert v-if="view.isError === true" class="size-3 flex-none text-destructive" aria-hidden="true" />
-      <span v-if="running" class="text-[10px] text-muted-foreground">执行中…</span>
-    </div>
-    <pre
-      v-if="view.argsText !== undefined && view.argsText !== ''"
-      class="mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-[10px] leading-4 text-muted-foreground"
-      >{{ view.argsText }}</pre
+  <div data-testid="tool-card" class="w-full">
+    <div
+      class="flex items-center gap-1.5"
+      :class="hasArgs ? 'cursor-pointer select-none' : ''"
+      @click="toggleArgs"
     >
-    <pre
+      <LoaderCircle
+        v-if="running"
+        class="size-3 flex-none animate-spin text-primary motion-reduce:animate-none"
+        aria-hidden="true"
+      />
+      <CircleCheck v-else-if="view.isError !== true" class="size-3 flex-none text-chart-2" aria-hidden="true" />
+      <TriangleAlert v-else class="size-3 flex-none text-destructive" aria-hidden="true" />
+      <span class="truncate text-[11px] font-medium text-foreground">{{ view.toolName ?? 'tool' }}</span>
+      <span v-if="running" class="flex-none text-[10px] text-muted-foreground">执行中…</span>
+      <span v-else-if="view.isError === true" class="flex-none text-[10px] text-destructive">失败</span>
+      <ChevronDown v-if="hasArgs && argsOpen" class="ml-auto size-3 flex-none text-muted-foreground" aria-hidden="true" />
+      <ChevronRight v-else-if="hasArgs" class="ml-auto size-3 flex-none text-muted-foreground" aria-hidden="true" />
+    </div>
+    <div
+      v-if="hasArgs && argsOpen"
+      class="mt-1 overflow-x-auto whitespace-pre-wrap break-all pl-[18px] font-mono text-[10.5px] leading-4 text-muted-foreground"
+      >{{ argsText }}</div
+    >
+    <div
       v-if="resultText !== null"
-      class="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-sm bg-background/60 px-1.5 py-1 font-mono text-[10px] leading-4"
+      class="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap break-all pl-[18px] font-mono text-[10.5px] leading-4"
       :class="view.isError === true ? 'text-destructive' : 'text-muted-foreground'"
-      >{{ resultText }}</pre
+      >{{ resultText }}</div
     >
   </div>
 </template>
