@@ -11,6 +11,9 @@ import {
   type ChatThreadMeta,
   type ChatThreadPayload,
   type CompanionStatus,
+  type ConnectorSaveInput,
+  type ConnectorTestResult,
+  type ConnectorView,
   type EmbedPayload,
   type EmbedResult,
   type Envelope,
@@ -24,6 +27,7 @@ import {
   type ProjectCreatePayload,
   type ProjectMeta,
   type ProjectPrecheck,
+  type ProviderView,
   type ShellEvent,
   type SkillView,
   type StageRectReport
@@ -63,8 +67,9 @@ const api = {
   },
 
   /* ----------------------------- workspace（chat / 实机） ----------------------------- */
-  /** 发送一条用户消息（触发 agent run）；载荷形状由 main 端校验 */
-  chatSend: (text: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatSend, { text }),
+  /** 发送一条用户消息（触发 agent run；连接+模型 = connectorId/modelId 指定，发送时生效）；载荷形状由 main 端校验 */
+  chatSend: (text: string, connectorId: string, modelId: string): Promise<Envelope<null>> =>
+    ipcRenderer.invoke(IPC.chatSend, { text, connectorId, modelId }),
   /** 中止当前 run */
   chatAbort: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatAbort),
   /** 订阅 chat 事件流；返回取消订阅函数 */
@@ -86,9 +91,6 @@ const api = {
   /** 切换会话：返回元数据 + 快照投影消息 */
   chatThreadsSelect: (threadId: string): Promise<Envelope<ChatThreadPayload>> =>
     ipcRenderer.invoke(IPC.chatThreadsSelect, { threadId }),
-  /** 重命名会话 */
-  chatThreadsRename: (threadId: string, title: string): Promise<Envelope<ChatThreadMeta>> =>
-    ipcRenderer.invoke(IPC.chatThreadsRename, { threadId, title }),
   /** 删除会话 */
   chatThreadsDelete: (threadId: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatThreadsDelete, { threadId }),
   /** chat agent 的 MCP 有效面（合并配置 + 连接状态；agent 模式触发单飞连接收敛后返回） */
@@ -106,6 +108,18 @@ const api = {
     ipcRenderer.invoke(IPC.chatMcpServerDelete, { layer, name }),
   /** 丢弃当前 agent 与 MCP 连接，下次 send 重建（手工改配置文件后的生效入口） */
   chatAgentReload: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatAgentReload),
+  /** provider 白名单目录（后端定义的厂商接入定义投影） */
+  chatProviders: (): Promise<Envelope<ProviderView[]>> => ipcRenderer.invoke(IPC.chatProvidersList),
+  /** connector 列表（apiKey 恒掩码回显；含激活标记） */
+  chatConnectors: (): Promise<Envelope<ConnectorView[]>> => ipcRenderer.invoke(IPC.chatConnectorsList),
+  /** 保存 connector（新建/更新判别于 input.id；校验 + 写回） */
+  chatConnectorSave: (input: ConnectorSaveInput): Promise<Envelope<null>> =>
+    ipcRenderer.invoke(IPC.chatConnectorSave, input),
+  /** 删除 connector（写回） */
+  chatConnectorDelete: (id: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatConnectorDelete, { id }),
+  /** 测试连接（GET /models 探测鉴权，零 token 成本；apiKey 留空 + 带 id = 用已存密钥） */
+  chatConnectorTest: (input: ConnectorSaveInput): Promise<Envelope<ConnectorTestResult>> =>
+    ipcRenderer.invoke(IPC.chatConnectorTest, input),
   /** 实机收编（官方 --wid 机制）；payload 缺省 = 整项目运行，{scenePath} = 直跑项目内指定场景 */
   embed: (payload?: EmbedPayload): Promise<Envelope<EmbedResult>> => ipcRenderer.invoke(IPC.embed, payload ?? {}),
   /** 解除收编并停止 Godot 进程 */

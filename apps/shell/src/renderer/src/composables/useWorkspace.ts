@@ -6,7 +6,8 @@
 
 import { computed, ref } from 'vue'
 import type { ChatThreadMeta } from '../../../shared/ipc'
-import { ShellError, callShell, titleFromText } from '@/lib/shell'
+import { CHAT_THREAD_PLACEHOLDER_TITLE } from '../../../shared/title'
+import { ShellError, callShell } from '@/lib/shell'
 
 /** 会话（renderer 投影）：gateway thread + 本地 draft 占位。 */
 export interface Session {
@@ -61,7 +62,7 @@ export function useWorkspace() {
   /** 新建占位会话（本窗项目）：单占位语义，立即选中。 */
   function createDraftSession(): Session {
     sessions.value = sessions.value.filter((s) => !s.draft)
-    const session: Session = { id: `draft-${Date.now().toString(36)}`, projectId: '', title: '新会话', draft: true }
+    const session: Session = { id: `draft-${Date.now().toString(36)}`, projectId: '', title: CHAT_THREAD_PLACEHOLDER_TITLE, draft: true }
     sessions.value.push(session)
     selectedSessionId.value = session.id
     return session
@@ -89,13 +90,6 @@ export function useWorkspace() {
     lastError.value = null
   }
 
-  /** 首条消息后自动改写占位标题（≤24 字符；本地点名 + IPC 持久化）。 */
-  async function renameSession(threadId: string, title: string): Promise<void> {
-    await callShell(window.shell.chatThreadsRename(threadId, title))
-    const session = sessions.value.find((s) => s.id === threadId)
-    if (session !== undefined) session.title = title
-  }
-
   return {
     sessions,
     selectedSessionId,
@@ -107,8 +101,6 @@ export function useWorkspace() {
     selectSession,
     createDraftSession,
     promoteDraft,
-    archiveSession,
-    renameSession,
-    titleFromText
+    archiveSession
   }
 }

@@ -1,23 +1,35 @@
 /**
  * ChatService：壳内 chat agent 的主进程编排（M3）。
  *
- * - agent 模式：Cline SDK 轻量 Agent（providerId=openai-compatible + MiniMax CN 端点与模型写死），
+ * - agent 模式：Cline SDK 轻量 Agent，连接参数由发送载荷指定（输入区模型选择器 per-send 选择、
+ *   发送时生效；连接 CRUD 跨项目共享落 ~/.anfogame/connectors.json，apiKey safeStorage 加密，
+ *   enabled 字段控制是否可被选择；见 connectors.ts）。
+ *   provider 白名单目录（providers.ts）定义厂商接入（providerId/默认端点/模型清单/请求体扩展），
+ *   env API key 路径已退役；所选连接不存在/停用 → send 抛 E_CHAT_NO_CONNECTOR（引导重选/设置）。
+ *   厂商私有请求体参数经 gateway providerConfig 注入 scoped fetch 实现（AI SDK openai-compatible
+ *   参数白名单固定、无请求体扩展口）：如 MiniMax reasoning_split=true 让思考走 reasoning_content
+ *   分离字段（缺省以 <think> 标签内嵌 content，SDK 不解析该标签会污染正文；AI SDK 原生把分离字段
+ *   流转为 reasoning 事件，投影/渲染链路零改动）。
  *   工具面 = gateway 聚合工具（经 GatewayClient HTTP 出站，结构化错误回传模型）
  *   + MCP server 工具（两层配置合并，`<server>__<tool>` 命名，per-server 连接隔离）
  *   + load_skill（skills 三根目录发现，beforeRun 每轮注入索引；见 mcp-config/mcp-controller/skills-controller）；
  *   gateway 是项目配套（boot 绑定本窗项目），工具面无 projectId 入参、作用域由 gateway 承担。
- *   配置惰性构造（首次 send 时），缺 ANFOGAME_CHAT_API_KEY 抛 E_CHAT_NOT_CONFIGURED、
+ *   Agent 每 send 重建（连接参数按次解析、发送时生效；构造廉价，MCP 控制器独立复用，
+ *   历史快照 restore 播种零损失），所选连接失效抛 E_CHAT_NO_CONNECTOR、
  *   MCP 配置文件损坏抛 E_CHAT_MCP_CONFIG（fail-fast，不阻塞壳其余功能）。
  *   gateway sidecar 同样惰性 ensure（每 workspace 实例独立 spawn，端口由壳分配）。
  * - mock 模式：显式 ANFOGAME_CHAT_MODE=mock 进入（P0 冒烟专用，合成 ChatEvent 流验证 IPC 全链），
  *   绝不作为配置缺失时的静默兜底；thread API 走内存假会话（不触碰 gateway）。
  * - run 单飞：running 时 send 与 thread 写操作拒绝 E_CHAT_RUNNING；一切 run 有终态。
+ * - 标题落定：run 终态 main 单点（占位标题 + 快照首条真实用户文本 → 截断改名；mock 同机制内存改名），
+ *   失败仅留痕；renderer 不改名，run-finished 后重拉会话列表收敛显示。
  * - 会话恒项目绑定（创建时必传 projectId）；持久化 SSOT = gateway SQLite（AgentRuntimeStateSnapshot
  *   全量 JSON，run 终态整体覆盖，自收敛）；agent.restore() 从快照播种，渲染投影由 snapshot.ts 派生。
  */
 
 import os from 'node:os'
-import { Agent, createTool, parseMcpServerRegistration, type AgentTool } from '@cline/sdk'
+import path from 'node:path'
+import { Agent, Llms, createTool, parseMcpServerRegistration, type AgentTool } from '@cline/sdk'
 import type { AgentMessage } from '@cline/agents'
 import type { ChatThreadMetaDto } from '@anfogame/gateway/api'
 import { ServiceError } from '../errors'
@@ -27,16 +39,23 @@ import type {
   ChatRunStatus,
   ChatThreadMeta,
   ChatThreadPayload,
+  ConnectorSaveInput,
+  ConnectorTestResult,
+  ConnectorView,
   McpConfigLayer,
   McpConfigPayload,
   McpServerEntryDto,
   McpServerView,
   ProjectedChatEvent,
+  ProviderView,
   SkillView
 } from '../../shared/ipc'
 import { projectAgentEvent, mapRunStatus } from './events'
 import { buildGatewayTools } from './gateway-tools'
-import { extractSnapshotMessages, projectSnapshotMessages } from './snapshot'
+import { extractSnapshotMessages, firstUserTextFromHistory, projectSnapshotMessages } from './snapshot'
+import { CHAT_THREAD_PLACEHOLDER_TITLE, titleFromText } from '../../shared/title'
+import { buildConnectorRecord, ConnectorsStore, maskApiKey, pickSendConnector, resolveConnectorBaseUrl, type ApiKeyCipher, type ConnectorRecord } from './connectors'
+import { providerDescriptorOf, PROVIDER_CATALOG } from './providers'
 import { assertValidServerName, mcpConfigPath, readLayerEntries, writeLayerConfig } from './mcp-config'
 import { buildMcpController, type McpController } from './mcp-controller'
 import { SkillsController, skillsRoots } from './skills-controller'
@@ -45,15 +64,38 @@ import type { GatewayManager } from '../gateway/manager'
 
 export type ChatMode = 'mock' | 'agent'
 
-/** ChatService 构造依赖：gateway sidecar 生命周期 + boot 绑定项目路径（MCP 项目层配置与项目级 skills 根锚点）。 */
+/** ChatService 构造依赖：gateway sidecar 生命周期 + boot 绑定项目路径 + apiKey 加密实现（可选注入隔离根）。 */
 export interface ChatServiceDeps {
   gateway: GatewayManager
   projectPath: string
+  /** apiKey 加密实现（组合根注入：生产 safeStorage / bun 脚本与单测 plain 直通） */
+  apiKeyCipher: ApiKeyCipher
+  /** 用户根目录（默认 os.homedir()；脚本/测试注入临时目录隔离 ~/.anfogame 全局面） */
+  homeDir?: string
 }
 
-/** MiniMax M3 接入（写死，先跑通；多模型抽象后续按需再加）。CN 端点 OpenAI 兼容面。 */
-const MINIMAX_BASE_URL = 'https://api.minimax.cn/v1'
-const MINIMAX_MODEL = 'MiniMax-M3'
+/**
+ * provider 目录驱动的请求体扩展注入（scoped fetch）：仅拦截发往该 provider 端点的 JSON POST，
+ * 合并 requestBody 后转发；AI SDK 以 fetch(url, {body: string}) 形态调用。
+ * 其余请求（gateway / MCP 等）与无法安全注入的形态一律原样透传，不阻断。
+ */
+export function createProviderFetch(baseUrl: string, requestBody: Record<string, unknown>): typeof fetch {
+  const base = globalThis.fetch
+  return async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (!url.startsWith(baseUrl) || typeof init?.body !== 'string') return base(input, init)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(init.body)
+    } catch {
+      // 理论不可达（AI SDK 请求体恒为 JSON.stringify 产物）；失守时不注入也不阻断，交由端点判错
+      logger.warn('provider requestBody 注入跳过：请求体非 JSON', { url })
+      return base(input, init)
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return base(input, init)
+    return base(input, { ...init, body: JSON.stringify({ ...parsed, ...requestBody }) })
+  }
+}
 
 /** 环境变量读取：`env || default`（空串视为未设置）。 */
 function envOr(name: string, fallback: string): string {
@@ -109,12 +151,15 @@ export class ChatService {
   /** boot 绑定项目路径（MCP 项目层配置 `<项目>/.anfogame/mcp.json` 与项目级 skills 根锚点） */
   private readonly projectPath: string
   private readonly onEvent: (ev: ChatEvent) => void
+  /** 当前 run 的 Agent 实例（每 send 重建覆盖；abort/dispose 引用单点，无跨 send 缓存语义） */
   private agent: Agent | null = null
   /** MCP 控制器（agent 生命周期级；懒建，配置读取时抛 E_CHAT_MCP_CONFIG） */
   private mcp: McpController | null = null
   /** skills 控制器（run 生命周期级：每轮重扫，构造期绑定根目录） */
   private readonly skills: SkillsController
-  private readonly homeDir = os.homedir()
+  private readonly homeDir: string
+  /** connector 存储（跨项目共享全局面 ~/.anfogame/connectors.json； apiKey 经注入的加密实现落盘） */
+  private readonly connectors: ConnectorsStore
   private running = false
   private abortRequested = false
   private mockTimer: ReturnType<typeof setInterval> | null = null
@@ -130,9 +175,11 @@ export class ChatService {
     this.gateway = deps.gateway
     this.projectPath = deps.projectPath
     this.onEvent = onEvent
+    this.homeDir = deps.homeDir ?? os.homedir()
     this.skills = new SkillsController(skillsRoots(this.projectPath, this.homeDir))
+    this.connectors = new ConnectorsStore({ rootDir: path.join(this.homeDir, '.anfogame'), cipher: deps.apiKeyCipher })
     const now = new Date().toISOString()
-    this.mockThread = { id: MOCK_THREAD_ID, projectId: MOCK_PROJECT_ID, title: '新会话', createdAt: now, updatedAt: now }
+    this.mockThread = { id: MOCK_THREAD_ID, projectId: MOCK_PROJECT_ID, title: CHAT_THREAD_PLACEHOLDER_TITLE, createdAt: now, updatedAt: now }
     logger.info('chat service ready', { mode: this.mode, projectPath: this.projectPath })
   }
 
@@ -140,8 +187,8 @@ export class ChatService {
     return this.running
   }
 
-  /** 发送一条用户消息并驱动一次 run；终态经 onEvent(run-finished) 通知。 */
-  async send(text: string): Promise<void> {
+  /** 发送一条用户消息并驱动一次 run（连接+模型 = 载荷指定，发送时生效）；终态经 onEvent(run-finished) 通知。 */
+  async send(text: string, connectorId: string, modelId: string): Promise<void> {
     const trimmed = text.trim()
     if (trimmed.length === 0) throw new ServiceError('E_CHAT_EMPTY', '消息为空')
     if (this.running) throw new ServiceError('E_CHAT_RUNNING', '当前 run 进行中，请先中止或等待完成')
@@ -149,7 +196,7 @@ export class ChatService {
     this.abortRequested = false
     try {
       if (this.mode === 'mock') await this.runMock(trimmed)
-      else await this.runAgent(trimmed)
+      else await this.runAgent(trimmed, connectorId, modelId)
     } finally {
       this.running = false
       this.stopMockTimer()
@@ -198,7 +245,7 @@ export class ChatService {
   async newThread(title?: string): Promise<ChatThreadMeta> {
     this.assertNotRunning('新建会话')
     if (this.mode === 'mock') {
-      this.mockThread = { ...this.mockThread, title: title ?? '新会话', updatedAt: new Date().toISOString() }
+      this.mockThread = { ...this.mockThread, title: title ?? CHAT_THREAD_PLACEHOLDER_TITLE, updatedAt: new Date().toISOString() }
       return this.mockThread
     }
     const client = await this.gateway.ensure()
@@ -225,18 +272,6 @@ export class ChatService {
     this.thread = { meta, sessionId: detail.sessionId, history }
     this.histories.set(threadId, history)
     return { thread: meta, messages: projectSnapshotMessages(history) }
-  }
-
-  async renameThread(threadId: string, title: string): Promise<ChatThreadMeta> {
-    this.assertNotRunning('重命名会话')
-    if (this.mode === 'mock') {
-      this.mockThread = { ...this.mockThread, title, updatedAt: new Date().toISOString() }
-      return this.mockThread
-    }
-    const client = await this.gateway.ensure()
-    const meta = metaOf(await client.renameThread(threadId, title))
-    if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, meta }
-    return meta
   }
 
   /** 归档会话（软删标记）：运行中拒绝；main 不删快照（gateway PATCH archived）。 */
@@ -323,6 +358,10 @@ export class ChatService {
         if (this.abortRequested) {
           resolve()
           return
+        }
+        // 标题落定（mock 与 agent 同机制：占位标题 → 首条文本截断改名；仅完成路径，中止路径不落）
+        if (this.mockThread.title === CHAT_THREAD_PLACEHOLDER_TITLE) {
+          this.mockThread = { ...this.mockThread, title: titleFromText(text), updatedAt: new Date().toISOString() }
         }
         this.emit({ type: 'text-delta', text: `echo 完成，链路正常。` })
         this.emit({ type: 'run-finished', status: 'completed', outputText: `echo 完成，链路正常。`, errorMessage: null })
@@ -423,32 +462,134 @@ export class ChatService {
     }
   }
 
+  /* ----------------------------- 模型连接（connector CRUD；跨项目共享全局面） ----------------------------- */
+
+  /** provider 目录投影（chat:providers:list；requestBody 等实现细节不进 IPC 面）。 */
+  providerViews(): ProviderView[] {
+    return PROVIDER_CATALOG.map((p) => ({
+      id: p.id,
+      label: p.label,
+      defaultBaseUrl: p.defaultBaseUrl,
+      models: p.models,
+      defaultModelId: p.defaultModelId
+    }))
+  }
+
+  /** connector 列表（chat:connectors:list；apiKey 恒掩码，明文不出主进程；models 有效集/enabled 供选择器消费）。 */
+  connectorViews(): ConnectorView[] {
+    const { connectors } = this.connectors.load()
+    return connectors.map((c) => ({
+      id: c.id,
+      name: c.name,
+      providerId: c.providerId,
+      models: c.models,
+      baseUrl: c.baseUrl,
+      apiKeyMasked: maskApiKey(c.apiKey),
+      enabled: c.enabled,
+      createdAt: c.createdAt
+    }))
+  }
+
+  /** 保存 connector（新建/更新判别于 id）：域校验 SSOT 在 connectors.ts → 原子写回。连接变更 per-send 生效，无需重建 agent。 */
+  saveConnector(input: ConnectorSaveInput): null {
+    this.assertNotRunning('保存模型连接')
+    const { connectors } = this.connectors.load()
+    const existing = input.id !== undefined ? connectors.find((c) => c.id === input.id) : undefined
+    if (input.id !== undefined && existing === undefined) {
+      throw new ServiceError('E_CONNECTOR_NOT_FOUND', `连接不存在: ${input.id}`)
+    }
+    const record = buildConnectorRecord(input, existing, connectors)
+    const next = existing !== undefined ? connectors.map((c) => (c.id === record.id ? record : c)) : [...connectors, record]
+    this.connectors.save(next)
+    logger.info('connector saved', { id: record.id, providerId: record.providerId, enabled: record.enabled, updated: existing !== undefined })
+    return null
+  }
+
+  /** 删除 connector：不存在拒绝。连接变更 per-send 生效（选择器残值由 renderer 回落处理）。 */
+  deleteConnector(id: string): null {
+    this.assertNotRunning('删除模型连接')
+    const { connectors } = this.connectors.load()
+    if (!connectors.some((c) => c.id === id)) throw new ServiceError('E_CONNECTOR_NOT_FOUND', `连接不存在: ${id}`)
+    this.connectors.save(connectors.filter((c) => c.id !== id))
+    logger.info('connector deleted', { id })
+    return null
+  }
+
+  /**
+   * 测试连接（chat:connector:test；显式点击触发）：GET {baseUrl}/models 探测鉴权（零 token 成本，
+   * redirect 禁跟随 + 10s 超时）。apiKey 留空且带 id = 用已存密钥（编辑表单未改钥场景）。
+   * 只读探测：不互斥、不重建、不落盘。
+   */
+  async testConnector(input: ConnectorSaveInput): Promise<ConnectorTestResult> {
+    let provider: ReturnType<typeof providerDescriptorOf>
+    try {
+      provider = providerDescriptorOf(input.providerId)
+    } catch (e) {
+      return { ok: false, detail: e instanceof ServiceError ? e.message : String(e) }
+    }
+    let apiKey = (input.apiKey ?? '').trim()
+    if (apiKey === '') {
+      if (input.id === undefined) return { ok: false, detail: '请先填写 apiKey 再测试' }
+      const stored = this.connectors.load().connectors.find((c) => c.id === input.id)
+      if (stored === undefined) return { ok: false, detail: '连接不存在，无法读取已存密钥' }
+      apiKey = stored.apiKey
+    }
+    let url: string
+    try {
+      url = `${resolveConnectorBaseUrl(input.baseUrl, provider, { optional: false }).replace(/\/+$/, '')}/models`
+    } catch (e) {
+      return { ok: false, detail: e instanceof ServiceError ? e.message : String(e) }
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10_000)
+    try {
+      // 出站纪律：禁自动跟随重定向；URL 来自用户 connector 配置（与运行时同信任级，非任意出站）
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` }, signal: controller.signal, redirect: 'error' })
+      if (res.ok) return { ok: true, detail: `连接成功（HTTP ${res.status}）` }
+      if (res.status === 401 || res.status === 403) return { ok: false, detail: `鉴权失败（HTTP ${res.status}）：请检查 apiKey` }
+      if (res.status === 404) return { ok: false, detail: '端点未提供 /models 探测接口（HTTP 404）——端点可达，可在真实对话中验证' }
+      const body = (await res.text()).slice(0, 200)
+      return { ok: false, detail: `HTTP ${res.status}${body !== '' ? `: ${body}` : ''}` }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      return { ok: false, detail: msg.toLowerCase().includes('abort') ? '探测超时（10s）' : `网络错误: ${msg}` }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /* ----------------------------- agent 模式 ----------------------------- */
 
   /**
-   * 惰性构造 Agent：缺 API key 抛 E_CHAT_NOT_CONFIGURED、MCP 配置损坏抛 E_CHAT_MCP_CONFIG
-   * （业务错误 → renderer 结构化提示），不在壳启动期阻塞非 chat 功能。
-   * 工具面 = gateway 聚合工具 + MCP server 工具（`<server>__<tool>`）+ load_skill；
-   * hooks.beforeRun 每轮重扫 skills 根目录注入 `<available_skills>` 索引（技能改动下一轮生效）。
+   * 构造 Agent（每次 send 重建——连接参数 per-send 解析，发送时生效）：指定 connector 不存在/
+   * 停用抛 E_CHAT_NO_CONNECTOR、MCP 配置损坏抛 E_CHAT_MCP_CONFIG（业务错误 → renderer 结构化提示）。
+   * 重建零损失：Agent 构造廉价、MCP 控制器独立复用（ensureMcp 单飞）、历史 SSOT 是 gateway 快照
+   * （restore 每 run 重播种）。工具面 = gateway 聚合工具 + MCP server 工具（`<server>__<tool>`）
+   * + load_skill；hooks.beforeRun 每轮重扫 skills 根目录注入 `<available_skills>` 索引（技能改动下一轮生效）。
    * session 归属与 projectId 注入按调用时的当前会话解析（构造时不绑定——会话可切换）。
    */
-  private async ensureAgent(client: GatewayClient): Promise<Agent> {
-    if (this.agent !== null) return this.agent
-    const apiKey = envOr('ANFOGAME_CHAT_API_KEY', '')
-    if (apiKey === '') {
-      throw new ServiceError(
-        'E_CHAT_NOT_CONFIGURED',
-        `chat 未配置：需要 ANFOGAME_CHAT_API_KEY（模型 ${MINIMAX_MODEL} @ ${MINIMAX_BASE_URL}，写死）`
-      )
-    }
+  private async ensureAgent(client: GatewayClient, connector: ConnectorRecord, modelId: string): Promise<Agent> {
+    const provider = providerDescriptorOf(connector.providerId)
+    const baseUrl = resolveConnectorBaseUrl(connector.baseUrl, provider, { optional: false })
     const mcp = this.ensureMcp()
     await mcp.ensureConnected()
     const mcpTools: AgentTool[] = mcp.getTools()
+    // Agent 友好配置（providerId/modelId/...）内部即 createGateway(providerConfigs).createAgentModel；
+    // 此处以高级形态等价构建，唯一差异是 providerConfig 注入 scoped fetch（厂商请求体扩展，如 reasoning_split）。
+    const model = Llms.createGateway({
+      providerConfigs: [
+        {
+          providerId: provider.providerId,
+          apiKey: connector.apiKey,
+          baseUrl,
+          ...(provider.requestBody !== undefined
+            ? { fetch: createProviderFetch(baseUrl, provider.requestBody) }
+            : {})
+        }
+      ]
+    }).createAgentModel({ providerId: provider.providerId, modelId })
     const created = new Agent({
-      providerId: 'openai-compatible',
-      modelId: MINIMAX_MODEL,
-      apiKey,
-      baseUrl: MINIMAX_BASE_URL,
+      model,
       tools: [...buildGatewayTools((name, args) =>
         // run 进行中：session 归属锚定在途 run（切会话不影响在途工具记账）
         client.callTool(name, args, this.runState?.sessionId ?? this.thread?.sessionId ?? null)
@@ -483,17 +624,20 @@ export class ChatService {
       }
       if (projected !== null) this.emit(projected)
     })
+    // 登记当前 run 实例引用（abort 补刀与 dispose 单点；每 send 覆盖，无跨 send 复用）
     this.agent = created
     return created
   }
 
-  private async runAgent(text: string): Promise<void> {
+  private async runAgent(text: string, connectorId: string, modelId: string): Promise<void> {
+    // 连接+模型解析前置（本地、廉价，先于 gateway ensure）：所选连接/模型不可用 → 结构化拒绝，不 spawn sidecar
+    const { connector, modelId: resolvedModelId } = pickSendConnector(this.connectors.load().connectors, connectorId, modelId)
     const client = await this.gateway.ensure()
     // 会话必须已建（renderer 在首条消息前经 chatThreadsNew(projectId) 转正 draft）：
     // 无线程即协议违约，fail-fast 不静默自动建（自动建无法归属项目，会破坏恒绑定不变式）
     if (this.thread === null) throw new ServiceError('E_CHAT_NO_THREAD', '无当前会话：先新建会话再发送消息')
     const thread = this.thread
-    const agent = await this.ensureAgent(client)
+    const agent = await this.ensureAgent(client, connector, resolvedModelId)
     // 消息历史 SSOT = 快照：每次 run 前从会话历史播种（幂等——继续同一会话时即当前状态）
     agent.restore(thread.history)
     const runThreadId = thread.meta.id
@@ -519,8 +663,29 @@ export class ChatService {
     }
     // 快照持久化（全量覆盖，自收敛）：失败不吞（日志留痕），不改变 run 终态
     await this.persistSnapshot(client, runThreadId)
+    // 标题落定（main 单点，全部终态路径执行——重启/切窗/关窗免疫）；失败同样不影响 run 终态
+    await this.settleThreadTitle(client, thread, runThreadId)
     this.emit({ type: 'run-finished', status: resultStatus, outputText, errorMessage })
     this.runState = null
+  }
+
+  /**
+   * 标题落定（main 单点）：会话仍是占位标题且快照含首条「真实用户」文本（宿主注入的
+   * <hook_context> 等消息跳过）→ 按首条文本截断改名（gateway PATCH）。此前 renderer 在
+   * run-finished 后用瞬态状态改名的机制在任何生命周期断档（重启/热重载/切窗/首条消息
+   * 发送失败后重试）下都会永久丢标题，故收敛到 run 终态单点。失败仅留痕（与 persistSnapshot
+   * 同风格），不改 run 终态；renderer 在 run-finished 后重拉会话列表自然收敛显示。
+   */
+  private async settleThreadTitle(client: GatewayClient, runThread: ThreadState, threadId: string): Promise<void> {
+    if (runThread.meta.title !== CHAT_THREAD_PLACEHOLDER_TITLE) return
+    const firstUserText = firstUserTextFromHistory(this.histories.get(threadId) ?? [])
+    if (firstUserText === null) return
+    try {
+      const meta = metaOf(await client.renameThread(threadId, titleFromText(firstUserText)))
+      if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, meta }
+    } catch (e) {
+      logger.warn('chat thread title settle failed', { threadId, error: e instanceof Error ? e.message : String(e) })
+    }
   }
 
   private async persistSnapshot(client: GatewayClient, threadId: string): Promise<void> {

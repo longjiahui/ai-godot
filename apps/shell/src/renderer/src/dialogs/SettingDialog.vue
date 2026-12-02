@@ -1,0 +1,67 @@
+<script lang="ts">
+// 对话框 SFC 自包含约束（见 EditOrCreateProjectDialog 头注）：useDialogContext/defineExpose
+// 泛型只用本地原始类型（boolean），shared/ipc 的视图类型只进响应式状态，不进泛型。
+</script>
+
+<script setup lang="ts">
+/**
+ * 统一设置对话框（workspace 侧栏入口；shadcn-vue Dialog + Tabs 实现）：
+ * 左侧竖排 tabs（连接 / MCP / 技能），内容区为三个自管数据装载的面板组件
+ * （ConnectorsPanel / McpPanel / SkillsPanel——各自独立 IPC 装载，面板间零共享状态）。
+ * vite-dialogs-plugin 调用形态不变：挂载即开（open 恒 true），reka Dialog 的 Esc/遮罩关闭
+ * 事件转发为 reject('dismiss')；面板破坏性操作均经 ConfirmDialog 二次确认。
+ */
+import { ref } from 'vue'
+import { useDialogContext, createDialogExpose, type DialogExposed } from '@anfo/vite-dialogs-plugin/runtime'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Scroll } from '@/components/anfo'
+import ConnectorsPanel from '@/components/settings/ConnectorsPanel.vue'
+import McpPanel from '@/components/settings/McpPanel.vue'
+import SkillsPanel from '@/components/settings/SkillsPanel.vue'
+
+const { resolve, reject } = useDialogContext<boolean>()
+
+// 挂载即开；reka Dialog 的 Esc / 遮罩点击 / 关闭按钮 → update:open(false) → reject
+const open = ref(true)
+function onOpenChange(next: boolean): void {
+  if (!next) reject('dismiss')
+}
+</script>
+
+<template>
+  <Dialog :open="open" @update:open="onOpenChange">
+    <DialogContent class="max-h-[85vh] max-w-3xl overflow-hidden">
+      <DialogHeader>
+        <DialogTitle>设置</DialogTitle>
+      </DialogHeader>
+
+      <Tabs default-value="connectors" class="flex min-h-0 flex-1 gap-4">
+        <!-- 左侧竖排 tab 栏 -->
+        <TabsList class="flex h-auto w-24 flex-none flex-col items-stretch gap-0.5 bg-muted/50 p-1">
+          <TabsTrigger value="connectors" class="justify-start px-2 py-1.5 data-[state=active]:shadow-none">连接</TabsTrigger>
+          <TabsTrigger value="mcp" class="justify-start px-2 py-1.5 data-[state=active]:shadow-none">MCP</TabsTrigger>
+          <TabsTrigger value="skills" class="justify-start px-2 py-1.5 data-[state=active]:shadow-none">技能</TabsTrigger>
+        </TabsList>
+
+        <!-- 内容区（面板各自装载；TabsContent 由 reka 惰性挂载并保持已挂载状态，表单草稿跨 tab 保留） -->
+        <Scroll class="min-h-0 min-w-0 flex-1" viewport-class="pr-1">
+          <TabsContent value="connectors" class="mt-0">
+            <ConnectorsPanel />
+          </TabsContent>
+          <TabsContent value="mcp" class="mt-0">
+            <McpPanel />
+          </TabsContent>
+          <TabsContent value="skills" class="mt-0">
+            <SkillsPanel />
+          </TabsContent>
+        </Scroll>
+      </Tabs>
+
+      <DialogFooter>
+        <Button variant="outline" @click="resolve(true)">关闭</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</template>

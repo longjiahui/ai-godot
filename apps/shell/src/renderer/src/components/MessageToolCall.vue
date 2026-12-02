@@ -19,6 +19,7 @@ export interface ToolCallPartView {
  */
 import { computed, ref } from 'vue'
 import { ChevronDown, ChevronRight, CircleCheck, LoaderCircle, TriangleAlert } from 'lucide-vue-next'
+import AutoScrollView from '@/components/AutoScrollView.vue'
 
 const props = defineProps<{ part: ToolCallPartView }>()
 
@@ -68,16 +69,23 @@ const resultText = computed(() => {
       <ChevronDown v-if="hasArgs && argsOpen" class="ml-auto size-3 flex-none text-muted-foreground" aria-hidden="true" />
       <ChevronRight v-else-if="hasArgs" class="ml-auto size-3 flex-none text-muted-foreground" aria-hidden="true" />
     </div>
+    <!-- 入参：pre-wrap + break-all 任意字符处折行，永不横向溢出（无 overflow-x 类） -->
     <div
       v-if="hasArgs && argsOpen"
-      class="mt-1 overflow-x-auto whitespace-pre-wrap break-all pl-[18px] font-mono text-[10.5px] leading-4 text-muted-foreground"
+      class="mt-1 whitespace-pre-wrap break-all pl-[18px] font-mono text-[10.5px] leading-4 text-muted-foreground"
       >{{ argsText }}</div
     >
-    <div
+    <!-- 结果：max-h-32 贴底跟随（initialToBottom=false：一次性插入停在开头不跳尾部） -->
+    <AutoScrollView
       v-if="resultText !== null"
-      class="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap break-all pl-[18px] font-mono text-[10.5px] leading-4"
-      :class="view.isError === true ? 'text-destructive' : 'text-muted-foreground'"
-      >{{ resultText }}</div
+      class="mt-1 max-h-32"
+      :initial-to-bottom="false"
     >
+      <div
+        class="whitespace-pre-wrap break-all pl-[18px] font-mono text-[10.5px] leading-4"
+        :class="view.isError === true ? 'text-destructive' : 'text-muted-foreground'"
+        >{{ resultText }}</div
+      >
+    </AutoScrollView>
   </div>
 </template>

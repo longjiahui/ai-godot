@@ -8,6 +8,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { FolderOpen, LoaderCircle, Pencil, Play, Plus, Trash2 } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
+import { Scroll } from '@/components/anfo'
 import { isShellError } from '@/lib/shell'
 import { rowErrorText, useLauncher, type LauncherRow } from '@/composables/useLauncher'
 import type { ProjectDialogResult } from '@/dialogs/EditOrCreateProjectDialog.vue'
@@ -128,7 +129,7 @@ onMounted(() => {
     </div>
 
     <!-- 列表 -->
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+    <Scroll class="min-h-0 flex-1" viewport-class="px-6 py-4">
       <p
         v-if="actionError !== null || listError !== null"
         class="mb-3 rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] leading-4 text-destructive"
@@ -223,7 +224,7 @@ onMounted(() => {
           添加已有项目目录
         </button>
       </div>
-    </div>
+    </Scroll>
   </div>
 </template>
 

@@ -12,6 +12,7 @@ import { Play, RefreshCw, Square, TriangleAlert } from 'lucide-vue-next'
 import { useStageFollow } from '@/stage/useStageFollow'
 import { ShellError } from '@/lib/shell'
 import { countFiles, loadProjectTree, type FileNode } from '@/composables/useFileManager'
+import { Scroll } from '@/components/anfo'
 import FileTreeItem from '@/components/file-manager/FileTreeItem.vue'
 import type { EmbedResult, Envelope, ShellEvent } from '../../../shared/ipc'
 
@@ -208,7 +209,7 @@ onBeforeUnmount(() => {
         <div v-else-if="tree.length === 0" class="flex-1 px-3 py-8 text-[11px] leading-relaxed text-muted-foreground">
           项目暂无文件
         </div>
-        <div v-else class="min-h-0 flex-1 overflow-y-auto pb-1">
+        <Scroll v-else class="min-h-0 flex-1" viewport-class="pb-1">
           <FileTreeItem
             v-for="node in tree"
             :key="node.path"
@@ -217,7 +218,7 @@ onBeforeUnmount(() => {
             :selected-path="selectedFile?.path ?? null"
             @select="onSelect"
           />
-        </div>
+        </Scroll>
       </div>
 
       <!-- 右预览区：场景卡 / 类型占位 / 启动错误 -->

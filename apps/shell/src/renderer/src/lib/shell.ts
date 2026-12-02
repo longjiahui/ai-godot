@@ -25,9 +25,3 @@ export async function callShell<T>(p: Promise<Envelope<T>>): Promise<T> {
 export function isShellError(e: unknown): e is ShellError {
   return e instanceof ShellError
 }
-
-/** 首条消息截断标题（≤24 字符）。 */
-export function titleFromText(text: string): string {
-  const compact = text.replace(/\s+/g, ' ').trim()
-  return compact.length <= 24 ? (compact === '' ? '新会话' : compact) : `${compact.slice(0, 24)}…`
-}

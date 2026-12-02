@@ -7,6 +7,7 @@
  */
 
 import { createServer } from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { ServiceError } from './errors'
@@ -15,6 +16,7 @@ import { IPC, type CompanionStatus, type FsChangedEvent } from '../shared/ipc'
 import { createWindow } from './window'
 import { GatewayManager } from './gateway/manager'
 import { ChatService } from './chat/chat-service'
+import { createSafeStorageCipher } from './chat/apikey-cipher'
 import { EmbedController, type PlayTarget } from './win32/embed'
 import { RectScheduler } from './win32/rect-scheduler'
 import { createStageRectGate, type StageRectGate } from './win32/stage-gate'
@@ -163,7 +165,9 @@ export class CompanionRegistry {
       gateway,
       status,
       chat: new ChatService(
-        { gateway, projectPath: input.projectPath },
+        // ANFOGAME_USER_DIR = chat 全局面根隔离杠杆（活体冒烟脚本注入临时目录，防污染用户
+        // ~/.anfogame/connectors.json 与激活态；缺省 = os.homedir()，产品行为不变）
+        { gateway, projectPath: input.projectPath, apiKeyCipher: createSafeStorageCipher(), homeDir: process.env.ANFOGAME_USER_DIR || undefined },
         (ev) => {
           if (session.window !== null && !session.window.isDestroyed()) {
             session.window.webContents.send(IPC.chatEvents, ev)

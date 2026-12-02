@@ -2,11 +2,12 @@
 /**
  * 会话侧栏（workspace 左列，纯会话列表）：项目由窗口绑定（无选择器）。
  * header = 「会话 · N」+ 新建（draft 占位，单占位语义）；行 = 运行指示 + 标题 + hover 归档；
- * footer = 主题切换（持久化）。run 进行中可自由切换会话（事件按 threadId 分流不串台，
+ * footer = 设置（连接/MCP/技能）+ 主题切换（持久化）。run 进行中可自由切换会话（事件按 threadId 分流不串台，
  * 切回在途会话以附加模式续流）；仅归档/删除运行中会话被拒。
  */
 import { Archive, LoaderCircle, MessageSquarePlus, Moon, Settings, Sun } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
+import { Scroll } from '@/components/anfo'
 import { useTheme } from '@/composables/useTheme'
 import { ShellError } from '@/lib/shell'
 import { useWorkspace } from '@/composables/useWorkspace'
@@ -27,9 +28,9 @@ function openNewSession(): void {
   createDraftSession()
 }
 
-/** MCP 与技能设置（agent 扩展配置；对话框自管装载/保存/重载全链） */
-function openMcpSettings(): void {
-  void dialogs.McpSettingsDialog()
+/** 统一设置对话框（连接 / MCP / 技能；对话框自管装载/保存/重载全链） */
+function openSettings(): void {
+  void dialogs.SettingDialog()
 }
 
 async function openArchive(id: string, title: string): Promise<void> {
@@ -73,7 +74,8 @@ async function openArchive(id: string, title: string): Promise<void> {
       {{ lastError.code }}：{{ lastError.message }}
     </p>
 
-    <ul v-if="sessions.length > 0" class="min-h-0 flex-1 overflow-y-auto pb-1">
+    <Scroll v-if="sessions.length > 0" class="min-h-0 flex-1" viewport-class="pb-1">
+      <ul>
       <li v-for="session in sessions" :key="session.id">
         <div
           data-testid="session-row"
@@ -125,22 +127,23 @@ async function openArchive(id: string, title: string): Promise<void> {
           </div>
         </div>
       </li>
-    </ul>
+      </ul>
+    </Scroll>
 
     <div v-else class="flex-1 px-3 py-8 text-[11px] leading-relaxed text-muted-foreground">
       <template v-if="loadingSessions">加载中…</template>
       <template v-else>暂无会话，点击「新建」开始。</template>
     </div>
 
-    <!-- 侧栏底部：MCP/技能设置 + 主题切换居右（padding 自撑，不定义固定高）；主题选择持久化 localStorage -->
+    <!-- 侧栏底部：设置（连接/MCP/技能）+ 主题切换居右（padding 自撑，不定义固定高）；主题选择持久化 localStorage -->
     <div class="flex flex-none items-center justify-end gap-1 p-3">
       <button
         class="inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-        title="MCP 与技能设置"
-        @click="openMcpSettings"
+        title="设置（连接 / MCP / 技能）"
+        @click="openSettings"
       >
         <Settings class="size-3.5" />
-        MCP
+        设置
       </button>
       <button
         class="inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"

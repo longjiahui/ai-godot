@@ -10,21 +10,27 @@
  */
 
 import { spawn } from 'node:child_process'
-import { openSync, readFileSync } from 'node:fs'
+import { mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { connectPage, createReporter, fixtureProject, killTree, pickCdpPort, seedLauncherPaths, shellDir } from './smoke-lib.mjs'
 
 const cfgPath = join(process.env.LOCALAPPDATA ?? '', 'anfogame', 'agent-llm.json')
-const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) // { apiKey }
+const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) // { apiKey, endpoint?, model? }
 
 const { report, results } = createReporter()
 
 let electron = null
+/** chat 全局面隔离根（connectors/mcp/skills 预置落临时目录，零用户配置残留）；退出清理。 */
+const smokeHome = mkdtempSync(join(tmpdir(), 'anfogame-agent-smoke-'))
 
 function finish(code) {
   if (electron !== null && electron.pid !== undefined) killTree(electron.pid)
+  try {
+    rmSync(smokeHome, { recursive: true, force: true })
+  } catch {}
   process.exit(code)
 }
 
@@ -41,7 +47,12 @@ async function main() {
   console.log(`=== 全链活体验收（CDP ${String(CDP_PORT)}，MiniMax M3 写死） ===`)
   electron = spawn('npx electron .', {
     cwd: shellDir,
-    env: { ...process.env, ANFOGAME_CHAT_MODE: 'agent', ANFOGAME_CHAT_API_KEY: cfg.apiKey, ANFOGAME_CDP_PORT: String(CDP_PORT) },
+    env: {
+      ...process.env,
+      ANFOGAME_CHAT_MODE: 'agent',
+      ANFOGAME_USER_DIR: smokeHome,
+      ANFOGAME_CDP_PORT: String(CDP_PORT)
+    },
     stdio: 'ignore',
     shell: true
   })
@@ -86,6 +97,40 @@ async function main() {
     10000
   )
   report('draft 会话创建 + 选中', true)
+
+  // 2.5 连接预置（chat 连接 = 发送时由选择器指定）：经 preload IPC 建 connector（默认启用，
+  // 落临时 ANFOGAME_USER_DIR）；唯一启用连接 → 选择器缺省自动选中（localStorage 残值回落首个启用）
+  {
+    const seedJs = `(async () => {
+      const save = await window.shell.chatConnectorSave({
+        name: 'smoke-minimax',
+        providerId: 'minimax-cn',
+        customModels: [${JSON.stringify(cfg.model ?? 'MiniMax-M3')}],
+        apiKey: ${JSON.stringify(cfg.apiKey)}${cfg.endpoint !== undefined ? `,\n        baseUrl: ${JSON.stringify(cfg.endpoint)}` : ''}
+      })
+      if (save.c !== 0) return { error: save.c + ': ' + save.message }
+      const list = await window.shell.chatConnectors()
+      if (list.c !== 0) return { error: list.c + ': ' + list.message }
+      const hit = list.data.find((x) => x.name === 'smoke-minimax')
+      if (hit === undefined) return { error: 'connector missing after save' }
+      return { ok: true, id: hit.id, models: hit.models, masked: hit.apiKeyMasked, enabled: hit.enabled }
+    })()`
+    const seeded = await evaluate(`(${seedJs})()`, 15000)
+    if (seeded?.ok !== true) fail(`connector 预置失败: ${JSON.stringify(seeded)}`)
+    report('connector 预置（IPC 全链，默认启用 + 掩码回显）', seeded.enabled === true, `apiKey=${String(seeded.masked ?? '?')}`)
+
+    // 选择器缺省选中（模型选择器 per-send 语义的 UI 面）：唯一启用连接自动入选（选项 = 连接::模型 复合值）
+    const wantValue = `${String(seeded.id)}::${String(seeded.models?.[0] ?? '')}`
+    const selector = await evaluate(
+      `(() => { const s = document.querySelector('[data-testid="model-selector"]'); return s === null ? null : { value: s.value, disabled: s.disabled } })()`,
+      15000
+    )
+    report(
+      '模型选择器自动选中预置连接+模型',
+      selector !== null && selector.value === wantValue && selector.disabled === false,
+      `value=${String(selector?.value ?? '?')}`
+    )
+  }
 
   // 3. chat 下发（唯一 LLM run，付费收敛点）：editor_status 免 godot，单工具调用后收尾
   const prompt = '请调用 editor_status 工具查看当前看护状态，然后用一句话总结结果。除这一个工具外不要调用其他工具。'

@@ -2,7 +2,8 @@
  * agent 快照 → renderer 消息投影（纯函数，零 electron 依赖，vitest 锁定）。
  * 消息历史 SSOT = gateway SQLite 的 AgentMessage 快照；UI 恢复从它派生，
  * 与事件投影（applyChatEvent）产出同一目标模型（ChatMessage）。
- * 覆盖面与事件投影一致：text + reasoning + tool-call（并入 tool-result）；image/file/media 忽略。
+ * 覆盖面与事件投影一致：text + reasoning + tool-call（并入 tool-result）；image/file/media 忽略；
+ * 宿主注入 user 消息（metadata.displayRole='system'，如 <hook_context> 技能索引）不投影。
  */
 
 import type { AgentMessage } from '@cline/agents'
@@ -17,6 +18,30 @@ function stableArgs(args: unknown): string {
 }
 
 export class SnapshotFormatError extends Error {}
+
+/**
+ * SDK 宿主注入消息判定：role=user 且 metadata.displayRole='system'（beforeRun hook 的
+ * `<hook_context>` 上下文、SDK run 提醒）。这类消息必须留在快照历史（模型上下文与下次 run
+ * 的 restore 播种依赖它），但不得投影为舞台用户消息（否则按 role=user 右对齐渲染成「用户发的」），
+ * 也不得参与标题派生（否则标题会取到 `<hook_context …>`）。仅 displayRole='system' 判入：
+ * 真实排队用户消息（SDK consumePendingUserMessage）只带 userRunSpan 无 displayRole，须保持可见。
+ */
+export function isHostInjectedUserMessage(m: AgentMessage): boolean {
+  if (m.role !== 'user') return false
+  const meta: unknown = m.metadata
+  return typeof meta === 'object' && meta !== null && (meta as { displayRole?: unknown }).displayRole === 'system'
+}
+
+/** 快照历史首条「真实用户」文本（跳过宿主注入消息，取首个非空 text part）；无则 null。标题派生用。 */
+export function firstUserTextFromHistory(messages: readonly AgentMessage[]): string | null {
+  for (const m of messages) {
+    if (m.role !== 'user' || isHostInjectedUserMessage(m)) continue
+    for (const p of m.content) {
+      if (p.type === 'text' && p.text.trim() !== '') return p.text
+    }
+  }
+  return null
+}
 
 /** 结构守卫：快照 JSON → AgentMessage[]（逐条浅校验，违约 fail-fast 不静默）。 */
 export function extractSnapshotMessages(snapshot: unknown): AgentMessage[] {
@@ -39,8 +64,9 @@ export function extractSnapshotMessages(snapshot: unknown): AgentMessage[] {
 export function projectSnapshotMessages(messages: readonly AgentMessage[]): ChatMessage[] {
   const out: ChatMessage[] = []
   for (const m of messages) {
-    // role=tool（宿主注入类）不直接渲染
+    // role=tool（宿主注入类）不直接渲染；role=user 的宿主注入消息（hook_context 等）同样不渲染
     if (m.role !== 'user' && m.role !== 'assistant') continue
+    if (isHostInjectedUserMessage(m)) continue
     // 先收集本消息内全部 tool-result（与 tool-call 同消息或相邻消息合并）
     const results = new Map<string, { output: unknown; isError: boolean }>()
     for (const p of m.content) {

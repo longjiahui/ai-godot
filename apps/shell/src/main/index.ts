@@ -21,6 +21,8 @@ import {
   err,
   ok,
   isChatSendPayload,
+  isConnectorIdPayload,
+  isConnectorSavePayload,
   isDialogPickDirectoryPayload,
   isEmbedPayload,
   isMcpConfigGetPayload,
@@ -31,7 +33,6 @@ import {
   isProjectUpdatePayload,
   isThreadCreatePayload,
   isThreadRefPayload,
-  isThreadRenamePayload,
   type ProjectCreateOutcome
 } from '../shared/ipc'
 
@@ -171,7 +172,7 @@ app.whenReady().then(() => {
 
   handleWithSender(IPC.chatSend, (payload, event) => {
     if (!isChatSendPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:send 载荷形状非法')
-    return sessionOf(event).chat.send(payload.text)
+    return sessionOf(event).chat.send(payload.text, payload.connectorId, payload.modelId)
   })
   handleWithSender(IPC.chatAbort, (_payload, event) => {
     sessionOf(event).chat.abort()
@@ -190,10 +191,6 @@ app.whenReady().then(() => {
   handleWithSender(IPC.chatThreadsSelect, (payload, event) => {
     if (!isThreadRefPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:select 载荷形状非法')
     return sessionOf(event).chat.selectThread(payload.threadId)
-  })
-  handleWithSender(IPC.chatThreadsRename, (payload, event) => {
-    if (!isThreadRenamePayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:rename 载荷形状非法')
-    return sessionOf(event).chat.renameThread(payload.threadId, payload.title)
   })
   handleWithSender(IPC.chatThreadsDelete, (payload, event) => {
     if (!isThreadRefPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:threads:delete 载荷形状非法')
@@ -216,6 +213,20 @@ app.whenReady().then(() => {
   handleWithSender(IPC.chatAgentReload, (_payload, event) => {
     sessionOf(event).chat.reloadAgent()
     return null
+  })
+  handleWithSender(IPC.chatProvidersList, (_payload, event) => sessionOf(event).chat.providerViews())
+  handleWithSender(IPC.chatConnectorsList, (_payload, event) => sessionOf(event).chat.connectorViews())
+  handleWithSender(IPC.chatConnectorSave, (payload, event) => {
+    if (!isConnectorSavePayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:connector:save 载荷形状非法')
+    return sessionOf(event).chat.saveConnector(payload)
+  })
+  handleWithSender(IPC.chatConnectorDelete, (payload, event) => {
+    if (!isConnectorIdPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:connector:delete 载荷形状非法')
+    return sessionOf(event).chat.deleteConnector(payload.id)
+  })
+  handleWithSender(IPC.chatConnectorTest, (payload, event) => {
+    if (!isConnectorSavePayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:connector:test 载荷形状非法')
+    return sessionOf(event).chat.testConnector(payload)
   })
   handleWithSender(IPC.embed, (payload, event) => {
     if (!isEmbedPayload(payload)) throw new ServiceError('E_EMBED_BAD_PAYLOAD', 'shell:embed 载荷形状非法')

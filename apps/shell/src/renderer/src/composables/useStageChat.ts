@@ -11,16 +11,16 @@ import { reactive, ref, watch } from 'vue'
 import type { ChatEvent } from '../../../shared/ipc'
 import { applyChatEvent, appendUserMessage, beginLiveRun, createChatProjection } from '@/chat/projection'
 import { buildAuiConfig, createChatRuntime } from '@/chat/runtime'
-import { ShellError, callShell, titleFromText } from '@/lib/shell'
+import { ShellError, callShell } from '@/lib/shell'
 import { useWorkspace } from '@/composables/useWorkspace'
+import { useConnectors } from '@/composables/useConnectors'
 
 const state = reactive(createChatProjection())
 const sendError = ref<ShellError | null>(null)
-/** draft 转正后首条消息（run 收敛后自动改写占位标题）。 */
-let pendingFirstText: string | null = null
-let pendingFirstThreadId: string | null = null
 
-const { selectedSession, runningThreadId, promoteDraft, renameSession } = useWorkspace()
+const { selectedSession, runningThreadId, promoteDraft, loadSessions } = useWorkspace()
+/** 发送连接+模型来源（模型选择器单源；发送时生效——载荷带 connectorId+modelId，main 按次解析装配）。 */
+const { selectedPair } = useConnectors()
 
 /** 当前真实会话 id（draft 无 thread；事件分流锚点）。 */
 function currentThreadId(): string | null {
@@ -34,7 +34,9 @@ function handleEvent(ev: ChatEvent): void {
     runningThreadId.value = ev.threadId
   } else if (ev.type === 'run-finished') {
     if (runningThreadId.value === ev.threadId) runningThreadId.value = null
-    void settleTitle(ev.threadId)
+    // 标题落定/列表收敛：main 已在 run 终态对占位标题改名 → 重拉会话列表刷新侧栏
+    // （失败已记入 sidebar lastError 横幅，此处不再上抛）
+    void loadSessions().catch(() => {})
   }
   // 舞台投影只消费当前会话事件（他会话事件仅驱动侧栏运行态）
   if (ev.threadId !== currentThreadId()) return
@@ -50,26 +52,6 @@ function handleEvent(ev: ChatEvent): void {
   if (ev.type === 'run-finished') void loadHistory()
 }
 
-/** 首条消息标题落定（占位标题 + run 有终态 → 截断改名，本地点名 + IPC 持久化）。 */
-async function settleTitle(threadId: string): Promise<void> {
-  if (pendingFirstThreadId !== threadId || pendingFirstText === null) return
-  const session = selectedSession.value
-  if (session === null || session.id !== threadId || session.title !== '新会话') {
-    pendingFirstThreadId = null
-    pendingFirstText = null
-    return
-  }
-  const title = titleFromText(pendingFirstText)
-  pendingFirstThreadId = null
-  pendingFirstText = null
-  try {
-    await renameSession(threadId, title)
-  } catch (e) {
-    // 标题改写失败不影响会话可用性（仍是「新会话」），留结构化错误横幅
-    sendError.value = e instanceof ShellError ? e : new ShellError('E_TITLE_RENAME_FAILED', String(e))
-  }
-}
-
 /** 订阅 chat 事件流（模块级单次；renderer 单窗口生命周期 = 进程生命周期）。 */
 window.shell.onChatEvent(handleEvent)
 
@@ -82,16 +64,18 @@ const { runtime, sync } = createChatRuntime(state, {
       if (session !== null && session.draft) {
         const meta = await callShell(window.shell.chatThreadsNew())
         promoteDraft(meta)
-        pendingFirstThreadId = meta.id
-        pendingFirstText = text
       }
       const threadId = currentThreadId()
       if (threadId === null) {
         throw new ShellError('E_CHAT_NO_THREAD', '无当前会话：先新建会话再发送')
       }
+      const pair = selectedPair.value
+      if (pair === null) {
+        throw new ShellError('E_CHAT_NO_CONNECTOR', '未选择模型连接：请在输入区选择，或到 设置 → 连接 新增并启用')
+      }
       appendUserMessage(state, text)
       sync()
-      await callShell(window.shell.chatSend(text))
+      await callShell(window.shell.chatSend(text, pair.connectorId, pair.modelId))
     } catch (e) {
       // 发送期业务错误（未开始 run）：内联结构化展示（不进投影状态机——事件流违约守卫）
       sendError.value = e instanceof ShellError ? e : new ShellError('E_CHAT_SEND_FAILED', String(e))

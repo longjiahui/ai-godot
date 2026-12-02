@@ -1,7 +1,7 @@
-import { clsx, type ClassValue } from 'clsx'
+import { type ClassValue, clsx } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 
-/** shadcn-vue 约定的类名合并工具（后续 `shadcn-vue add` 的组件引用 @/lib/utils）。 */
+/** shadcn-vue 组件类合并（clsx + tailwind-merge）——组件层基建（Lyra token 之上的 shadcn-vue 实现）。 */
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs))
 }

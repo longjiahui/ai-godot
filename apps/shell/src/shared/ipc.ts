@@ -16,7 +16,7 @@ export const IPC = {
   fsTree: 'fs:tree',
   /** send：main → renderer，项目文件树变更事件（fs watch 合并去抖后的推送） */
   fsEvents: 'fs:events',
-  /** invoke：renderer → main，发送一条用户消息并启动 agent run */
+  /** invoke：renderer → main，发送一条用户消息并启动 agent run（连接 = 载荷指定 connector，发送时生效） */
   chatSend: 'chat:send',
   /** invoke：renderer → main，中止当前 run */
   chatAbort: 'chat:abort',
@@ -30,9 +30,7 @@ export const IPC = {
   chatThreadsArchive: 'chat:threads:archive',
   /** invoke：切换到指定会话；载荷 {threadId}；返回会话元数据 + 快照投影消息 */
   chatThreadsSelect: 'chat:threads:select',
-  /** invoke：重命名会话；载荷 {threadId, title} */
-  chatThreadsRename: 'chat:threads:rename',
-  /** invoke：删除会话；载荷 {threadId} */
+  /** invoke：删除会话；载荷 {threadId}（改名无 IPC 面：标题落定单点在 main run 终态） */
   chatThreadsDelete: 'chat:threads:delete',
   /** invoke：chat agent 的 MCP 有效面（合并配置 + 连接状态；agent 模式下触发单飞连接收敛后返回） */
   chatMcpServers: 'chat:mcp-servers',
@@ -46,6 +44,16 @@ export const IPC = {
   chatMcpServerDelete: 'chat:mcp-server:delete',
   /** invoke：丢弃当前 agent 与 MCP 连接，下次 send 重建（手工改配置文件后的生效入口） */
   chatAgentReload: 'chat:agent-reload',
+  /** invoke：provider 白名单目录（后端定义的厂商接入定义投影） */
+  chatProvidersList: 'chat:providers:list',
+  /** invoke：connector 列表（apiKey 恒掩码回显；含激活标记） */
+  chatConnectorsList: 'chat:connectors:list',
+  /** invoke：保存 connector（新建/更新判别于 id；校验 + 写回）；载荷 ConnectorSaveInput */
+  chatConnectorSave: 'chat:connector:save',
+  /** invoke：删除 connector（写回）；载荷 {id} */
+  chatConnectorDelete: 'chat:connector:delete',
+  /** invoke：测试连接（GET /models 探测鉴权，零 token 成本）；载荷 ConnectorSaveInput 形态（apiKey 留空 + 带 id = 用已存密钥） */
+  chatConnectorTest: 'chat:connector:test',
   /** invoke：读取项目元数据（<项目>/.anfogame/project.json）；载荷 {path}；缺 .anfogame 视为未登记 */
   projectReadMeta: 'project:read-meta',
   /** invoke：三模式创建项目（template/empty/register，判别载荷）；落目录 + project.json */
@@ -235,9 +243,14 @@ export interface ChatProjection {
 }
 
 /** chat IPC 载荷校验：main 对 renderer send/invoke 载荷一律先验形状（不可信输入）。 */
-export function isChatSendPayload(v: unknown): v is { text: string } {
+export function isChatSendPayload(v: unknown): v is { text: string; connectorId: string; modelId: string } {
   if (typeof v !== 'object' || v === null) return false
-  return typeof (v as Record<string, unknown>)['text'] === 'string'
+  const r = v as Record<string, unknown>
+  return (
+    typeof r['text'] === 'string' &&
+    typeof r['connectorId'] === 'string' && r['connectorId'] !== '' &&
+    typeof r['modelId'] === 'string' && r['modelId'] !== ''
+  )
 }
 
 /* ============================== chat 会话（thread） ============================== */
@@ -269,13 +282,6 @@ export function isThreadCreatePayload(v: unknown): v is { title?: string } {
 export function isThreadRefPayload(v: unknown): v is { threadId: string } {
   if (typeof v !== 'object' || v === null) return false
   return typeof (v as Record<string, unknown>)['threadId'] === 'string'
-}
-
-/** 载荷守卫：{threadId, title}（title 必须非空）。 */
-export function isThreadRenamePayload(v: unknown): v is { threadId: string; title: string } {
-  if (typeof v !== 'object' || v === null) return false
-  const r = v as Record<string, unknown>
-  return typeof r['threadId'] === 'string' && typeof r['title'] === 'string' && r['title'] !== ''
 }
 
 /* ============================== chat agent 扩展（MCP + skills） ============================== */
@@ -394,6 +400,79 @@ export function isMcpServerDeletePayload(v: unknown): v is { layer: McpConfigLay
   if (typeof v !== 'object' || v === null) return false
   const r = v as Record<string, unknown>
   return isMcpConfigLayer(r['layer']) && typeof r['name'] === 'string' && r['name'] !== ''
+}
+
+/* ============================== chat 模型连接（provider 目录 + connector CRUD） ============================== */
+
+/** provider 目录投影（chat:providers:list 返回面；requestBody 等实现细节不进 IPC 面）。 */
+export interface ProviderView {
+  id: string
+  label: string
+  /** null = 该 provider 无默认端点（connector 必填 baseUrl） */
+  defaultBaseUrl: string | null
+  models: string[]
+  /** null = 必须手填模型 */
+  defaultModelId: string | null
+}
+
+/** connector 列表行（chat:connectors:list 返回面；apiKey 恒掩码，明文不出主进程）。 */
+export interface ConnectorView {
+  id: string
+  name: string
+  providerId: string
+  /** 可用模型有效集 = provider 目录清单 ∪ connector 额外添加（复数；选择器按连接分组展示组内全部） */
+  models: string[]
+  /** null = 用 provider 目录默认端点 */
+  baseUrl: string | null
+  apiKeyMasked: string
+  /** 启用：停用连接不出现在模型选择器、发送拒绝 */
+  enabled: boolean
+  createdAt: string
+}
+
+/**
+ * connector 保存体（新建/更新判别于 id；chat:connector:save 载荷）。
+ * apiKey：新建必填非空；更新留空 = 保留已存密钥。baseUrl：空/null = 用 provider 目录默认端点。
+ * customModels：额外添加的模型增量（未传 = 保留原增量；新建缺省 []）；有效集 = provider 目录 ∪ 增量，须 ≥1。
+ * enabled：缺省 true（新建）；更新未传 = 保留原值（PATCH 语义：缺省 ≠ 重置）。
+ */
+export interface ConnectorSaveInput {
+  /** 有值 = 更新（必须已存在）；无值 = 新建 */
+  id?: string
+  name: string
+  providerId: string
+  /** 额外添加的模型增量（provider 目录清单自动并入有效集，无需在此重复） */
+  customModels?: string[]
+  apiKey?: string
+  baseUrl?: string | null
+  enabled?: boolean
+}
+
+/** 测试连接结果（chat:connector:test 返回面；探测 GET /models 鉴权，零 token 成本）。 */
+export interface ConnectorTestResult {
+  ok: boolean
+  /** 人类可读结果说明（成功/失败原因/端点不支持探测的提示） */
+  detail: string
+}
+
+/** 载荷守卫：ConnectorSaveInput（id 可选；字符串字段非空约束在 main 域层细化，这里挡形状）。 */
+export function isConnectorSavePayload(v: unknown): v is ConnectorSaveInput {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  const idOk = r['id'] === undefined || typeof r['id'] === 'string'
+  const nameOk = typeof r['name'] === 'string'
+  const providerOk = typeof r['providerId'] === 'string' && r['providerId'] !== ''
+  const modelsOk = r['customModels'] === undefined || (Array.isArray(r['customModels']) && (r['customModels'] as unknown[]).every((x) => typeof x === 'string'))
+  const keyOk = r['apiKey'] === undefined || typeof r['apiKey'] === 'string'
+  const baseOk = r['baseUrl'] === undefined || r['baseUrl'] === null || typeof r['baseUrl'] === 'string'
+  const enabledOk = r['enabled'] === undefined || typeof r['enabled'] === 'boolean'
+  return idOk && nameOk && providerOk && modelsOk && keyOk && baseOk && enabledOk
+}
+
+/** 载荷守卫：{id}。 */
+export function isConnectorIdPayload(v: unknown): v is { id: string } {
+  if (typeof v !== 'object' || v === null) return false
+  return typeof (v as Record<string, unknown>)['id'] === 'string' && (v as Record<string, unknown>)['id'] !== ''
 }
 
 /* ============================== 项目（项目即目录：元数据 = <项目>/.anfogame/project.json） ============================== */

@@ -1,15 +1,27 @@
 /**
  * 快照投影测试（M3）：AgentMessage 快照 → ChatMessage 投影。
  * 覆盖：text 合并、tool-call+result 合并、无 result 的 running 态、isError 透传、
- * reasoning/tool 角色忽略、结构守卫违约 fail-fast。
+ * reasoning/tool 角色忽略、宿主注入 user 消息（displayRole=system）过滤、
+ * firstUserTextFromHistory（标题派生跳过宿主注入）、结构守卫违约 fail-fast。
  */
 
 import { describe, expect, it } from 'vitest'
 import type { AgentMessage } from '@cline/agents'
-import { extractSnapshotMessages, projectSnapshotMessages, SnapshotFormatError } from '../src/main/chat/snapshot'
+import {
+  extractSnapshotMessages,
+  firstUserTextFromHistory,
+  isHostInjectedUserMessage,
+  projectSnapshotMessages,
+  SnapshotFormatError
+} from '../src/main/chat/snapshot'
 
-function msg(role: AgentMessage['role'], content: AgentMessage['content'], id = `m-${Math.random().toString(36).slice(2)}`): AgentMessage {
-  return { id, role, content, createdAt: 0 }
+function msg(
+  role: AgentMessage['role'],
+  content: AgentMessage['content'],
+  id = `m-${Math.random().toString(36).slice(2)}`,
+  metadata?: Record<string, unknown>
+): AgentMessage {
+  return { id, role, content, createdAt: 0, metadata }
 }
 
 describe('extractSnapshotMessages（结构守卫）', () => {
@@ -105,5 +117,46 @@ describe('projectSnapshotMessages（投影）', () => {
     })
     const out = projectSnapshotMessages(snapshot)
     expect(out.map((m) => m.id)).toEqual(['u1', 'a1'])
+  })
+
+  it('宿主注入 user 消息（displayRole=system）不投影；真实用户与排队用户消息保持可见', () => {
+    const out = projectSnapshotMessages([
+      msg('user', [{ type: 'text', text: '列出现在所有的工具' }], 'u1'),
+      // SDK beforeRun hook 注入（<hook_context> 技能索引）：role=user 但 displayRole=system
+      msg('user', [{ type: 'text', text: '<hook_context source="RunStart">\n<available_skills>…' }], 'h1', {
+        userRunSpan: 0,
+        displayRole: 'system'
+      }),
+      // SDK run 提醒（如 max-tokens 恢复提示）：同样按 displayRole=system 过滤
+      msg('user', [{ type: 'text', text: '[SYSTEM] …' }], 'h2', { userRunSpan: 0, displayRole: 'system' }),
+      // SDK 排队真实用户消息（consumePendingUserMessage）：只有 userRunSpan，无 displayRole → 可见
+      msg('user', [{ type: 'text', text: '排队消息' }], 'u2', { userRunSpan: 0 }),
+      msg('assistant', [{ type: 'text', text: '好的' }], 'a1')
+    ])
+    expect(out.map((m) => m.id)).toEqual(['u1', 'u2', 'a1'])
+  })
+
+  it('displayRole 非 system / metadata 缺失 → 不判为宿主注入', () => {
+    expect(isHostInjectedUserMessage(msg('user', [{ type: 'text', text: 'x' }], 'u', { userRunSpan: 0 }))).toBe(false)
+    expect(isHostInjectedUserMessage(msg('user', [{ type: 'text', text: 'x' }], 'u', { displayRole: 'status' }))).toBe(false)
+    expect(isHostInjectedUserMessage(msg('user', [{ type: 'text', text: 'x' }]))).toBe(false)
+    expect(isHostInjectedUserMessage(msg('assistant', [{ type: 'text', text: 'x' }], 'a', { displayRole: 'system' }))).toBe(false)
+  })
+})
+
+describe('firstUserTextFromHistory（标题派生源）', () => {
+  it('跳过宿主注入消息，取首条真实用户的非空 text', () => {
+    const text = firstUserTextFromHistory([
+      msg('user', [{ type: 'text', text: '<hook_context source="RunStart">…' }], 'h1', { displayRole: 'system' }),
+      msg('user', [{ type: 'text', text: '  列出现在所有的工具和技能  ' }], 'u1'),
+      msg('assistant', [{ type: 'text', text: '回复' }], 'a1')
+    ])
+    expect(text).toBe('  列出现在所有的工具和技能  ')
+  })
+
+  it('真实用户消息内空 text part 跳过、取后续非空 part；无真实用户文本 → null', () => {
+    expect(firstUserTextFromHistory([msg('user', [{ type: 'text', text: '   ' }, { type: 'text', text: '有效' }], 'u1')])).toBe('有效')
+    expect(firstUserTextFromHistory([msg('user', [{ type: 'text', text: '<hook_context>…' }], 'h1', { displayRole: 'system' })])).toBe(null)
+    expect(firstUserTextFromHistory([])).toBe(null)
   })
 })

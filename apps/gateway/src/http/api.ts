@@ -9,9 +9,12 @@
 import { z } from 'zod'
 import type { components } from './generated/schema'
 
+/** 会话占位标题（createThread 缺省值 SSOT；壳侧镜像同值，跨包漂移由壳 vitest 契约测试锁定）。 */
+export const CHAT_THREAD_PLACEHOLDER_TITLE = '新会话'
+
 export const chatThreadCreateBody = z
   .object({
-    title: z.string().min(1).max(120).optional().describe('会话标题；缺省由壳取默认标题')
+    title: z.string().min(1).max(120).optional().describe('会话标题；缺省取占位标题（CHAT_THREAD_PLACEHOLDER_TITLE）')
   })
   .strict()
 

@@ -27,6 +27,7 @@ import {
 import { err, ok, ErrorCode, describeError, isGatewayError, type Envelope } from '../errors'
 import { constantTimeEquals } from '../godotai/handshake'
 import {
+  CHAT_THREAD_PLACEHOLDER_TITLE,
   chatThreadCreateBody,
   chatThreadPatchBody,
   chatThreadSnapshotBody,
@@ -182,7 +183,7 @@ export function buildApp(runtime: Runtime): Hono {
     const body = await readJsonBody(c, chatThreadCreateBody)
     if (!body.ok) return body.response
     const row = createChatThread(db, {
-      title: body.data.title ?? '新会话',
+      title: body.data.title ?? CHAT_THREAD_PLACEHOLDER_TITLE,
       sessionId: beginSession(db, 'http', 'shell-chat').id,
       projectId: runtime.activeProject.id
     })

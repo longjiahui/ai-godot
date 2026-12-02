@@ -7,6 +7,7 @@
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, Brain } from 'lucide-vue-next'
 import { useAuiState } from '@assistant-ui/vue'
+import AutoScrollView from '@/components/AutoScrollView.vue'
 
 const part = useAuiState((s) => s.part)
 const text = computed(() => (part.value !== undefined && part.value.type === 'reasoning' ? part.value.text : ''))
@@ -39,11 +40,14 @@ function toggle(): void {
       <ChevronDown v-if="expanded" class="size-3" aria-hidden="true" />
       <ChevronRight v-else class="size-3" aria-hidden="true" />
     </button>
-    <!-- 展开态：左边框引用式降权（无底色），不与正文争视觉权重 -->
-    <div
-      v-if="expanded"
-      class="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap border-l-2 border-primary/25 pl-2.5 text-[12px] leading-5 text-muted-foreground"
-      >{{ text }}</div
-    >
+    <!-- 展开态：左边框引用式降权（无底色），不与正文争视觉权重。
+         贴底跟随（思考流式增长时跟随到底，用户上翻不打断）；
+         initialToBottom=false：完成后手动展开停在开头，不跳到尾部 -->
+    <AutoScrollView v-if="expanded" class="mt-1 max-h-48" :initial-to-bottom="false">
+      <div
+        class="whitespace-pre-wrap border-l-2 border-primary/25 pl-2.5 text-[12px] leading-5 text-muted-foreground"
+        >{{ text }}</div
+      >
+    </AutoScrollView>
   </div>
 </template>
