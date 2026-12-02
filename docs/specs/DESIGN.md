@@ -1,7 +1,7 @@
 # anfogame · DESIGN
 
 > 机制与取舍的单一事实来源。只写「仍然为真的机制与取舍」，过程性内容不记录。
-> 纲领与里程碑见 [PLAN.md](../PLAN.md)。
+> 纲领与里程碑见 [PLAN.md](../../PLAN.md)。
 
 ## 1. 仓库布局
 
@@ -28,7 +28,7 @@ scripts/            仓库辅助脚本（活体冒烟 smoke-lib.mjs + mock/agent
 tools/              本地工具（gitignore，不入库）
   godot/            stock Godot 二进制（4.7.2-stable，直用未 vendored）
   demos/platformer  官方 godot-demo-projects 2d/platformer
-docs/               本文档与领域文档（clineSDK.md / assistant-ui/vue.md 为 M3 选型）
+docs/               三层结构：specs/（定稿事实与规格，含本文档）· planAndReports/（计划与可行性报告）· archived/（已完成报告）；索引见 docs/README.md
 ```
 
 ## 2. 壳骨架
@@ -66,7 +66,7 @@ workspace 页通道（按 sender 窗口路由到所属配套会话）：
 | `shell:events` | send | `embedded`/`floating`/`godot-exit` 生命周期事件 |
 | `chat:send` / `chat:abort` | invoke | 发送/中止 agent run |
 | `chat:events` | send | ChatEvent 流（每事件恒带 threadId；按窗投递） |
-| `chat:threads:list/new/archive/select/rename/delete` | invoke | 会话 CRUD（恒绑定本窗项目；new 载荷 `{title?}`） |
+| `chat:threads:list/new/archive/select/delete` | invoke | 会话 CRUD（恒绑定本窗项目；new 载荷 `{title?}`；改名无 IPC 面——标题落定单点在 main run 终态） |
 | `chat:mcp-servers` / `chat:skills` | invoke | agent 扩展状态：MCP 有效面（合并配置 × 连接状态）与技能列表（§8.5） |
 | `chat:mcp-config:get` / `chat:mcp-server:save` / `chat:mcp-server:delete` / `chat:agent-reload` | invoke | MCP 配置 CRUD（`{layer, name, entry}`）与 agent 重建入口（§8.5） |
 | `app:companion-status` | send | 项目配套状态（gateway/editor starting|ready|error + detail） |
@@ -167,18 +167,21 @@ capability record 文件名 `http-<port>.json` 已按端口区分（`%LOCALAPPDA
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `ANFOGAME_CHAT_MODE` | `agent` | `mock` = P0 冒烟专用合成事件流（显式选择才进入，绝不作配置缺失的静默兜底）；其余非法值启动即抛 |
-| `ANFOGAME_CHAT_API_KEY` | （未设） | MiniMax API key；agent 模式必填（仅主进程持有，不进 renderer） |
+| `ANFOGAME_USER_DIR` | （未设，= `os.homedir()`） | chat 全局面根（`~/.anfogame` 等价：connectors.json / 全局 mcp.json / skills）隔离杠杆；活体冒烟脚本注入临时目录防污染用户配置 |
 | `ANFOGAME_CDP_PORT` | （未设） | 显式设置时开启 CDP 调试端口（活体验证/自动化），默认关闭 |
 | `ANFOGAME_AUTO_EMBED` | `1` | `0` = 禁用启动时自动收编（自动化/无人值守模式） |
 
-端点与模型写死为代码常量（MiniMax CN `https://api.minimax.cn/v1` + `MiniMax-M3`，多模型抽象按需再加）。
-API key 缺失：不在壳启动期阻塞，首次 `chat:send` 时抛 `E_CHAT_NOT_CONFIGURED` 业务错误由 renderer 结构化展示。
+chat 连接配置存 `~/.anfogame/connectors.json`（跨项目共享；connector 携带 enabled 启用字段）；
+chat 连接参数 = 发送载荷指定的 connector（输入区模型选择器 per-send 选择、发送时生效，
+无全局激活语义）。
+所选连接不存在/停用或无启用连接：不在壳启动期阻塞，`chat:send` 时抛 `E_CHAT_NO_CONNECTOR`
+业务错误由 renderer 结构化展示（引导重选或打开 设置 → 连接）。
 
 ## 7. gateway（M1）
 
 ### 7.1 拓扑：gateway 接管 Python server 角色（R2 去化 Python 化落地）
 
-上游 v4 拓扑是 **插件 = WS 客户端，server = listener**（`connection.gd:346-352` 硬编码拨出）。gateway 按上游协议原样接管 listener 角色，不重写任何 op：ops 真正执行体仍是 vendored GDScript 插件。完整协议规格（含全部 file:line 证据）见 [apps/gateway/docs/protocol.md](../apps/gateway/docs/protocol.md)，要点：
+上游 v4 拓扑是 **插件 = WS 客户端，server = listener**（`connection.gd:346-352` 硬编码拨出）。gateway 按上游协议原样接管 listener 角色，不重写任何 op：ops 真正执行体仍是 vendored GDScript 插件。完整协议规格（含全部 file:line 证据）见 [apps/gateway/docs/protocol.md](../../apps/gateway/docs/protocol.md)，要点：
 
 1. **capability 发布**：gateway 自生成 `{version:1, http, websocket, instance_nonce}`（http=URL-safe 令牌、websocket=64 位小写 hex、两者必异），写 `%LOCALAPPDATA%\godot-ai\capabilities\http-<http_port>.json`（≤1024B、恰四键、无反斜杠——插件侧校验极严，Windows 下目录固定不可 env 覆盖）。写盘为 temp 文件 + 同目录 rename 原子替换（承上游），插件读不到半截 record；上游的 PortClaim 锁与连接预算等纵深件 gateway 暂未实现（loopback + HMAC bearer 主鉴权仍在）。
 2. **发现**：插件生命周期读 record → 带 `Authorization: Bearer <http>` 探活 `GET /godot-ai/status`（响应 `ws_port` + `instance_id==instance_nonce`，≤8KiB；字段为上游投影的必需子集，插件对其余字段全部容忍）→ 版本/端口匹配才拨 WS。bearer 比较用常数时间比较（与 gateway token 同标准）。
@@ -221,8 +224,10 @@ API key 缺失：不在壳启动期阻塞，首次 `chat:send` 时抛 `E_CHAT_NO
 
 ```
 main（每 workspace 一套）：ChatService（chat/chat-service.ts，mode: mock | agent）
-  agent   = Cline SDK Agent（@cline/agents 轻量 AgentRuntime，providerId=openai-compatible
-            + MiniMax CN 端点/模型写死常量，仅 ANFOGAME_CHAT_API_KEY 走 env）
+  agent   = Cline SDK Agent（@cline/agents 轻量 AgentRuntime，每 send 重建）；连接参数 = 发送载荷
+            指定的 connector（providers.ts 目录解析 providerId/默认端点/请求体扩展，connector 覆盖
+            baseUrl/modelId；Llms.createGateway providerConfig 注入 scoped fetch，目录驱动的厂商
+            请求体扩展如 MiniMax reasoning_split=true 分离思考内容）
   mock    = 显式 ANFOGAME_CHAT_MODE=mock 的合成 ChatEvent 流（P0 冒烟专用）
   ↓ SDK 事件经 projectAgentEvent（chat/events.ts 纯函数）投影（threadId 由 emit 单点附加）
 shared/ipc.ts：chat:send / chat:abort / chat:threads:*（invoke，按 sender 窗路由）+ chat:events（send，按窗投递）
@@ -241,6 +246,9 @@ main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）�
 
 - **契约 SSOT 管线（M3 定稿）**：HTTP 面协议 SSOT = `apps/gateway/openapi.yml` → `openapi-typescript` 生成 `src/http/generated/schema.d.ts`（exports `@anfogame/gateway/http-schema`）——壳 GatewayClient 在 openapi-fetch 上组装（路径/方法/头/DTO 全生成类型，路径拼错与工具名越界编译期报错），gateway handler 响应用生成类型；工具参数 schema 的运行时校验 SSOT 仍是 `src/tools/schemas.ts`（exports `./schema`），壳侧 `buildGatewayTools`（chat/gateway-tools.ts）从它派生 createTool 定义。两侧 AssertEqual 锁：spec 工具枚举 ↔ TOOL_NAMES、spec ProjectInfo 等 ↔ IPC 契约、信封错误臂键集。WS 面 SSOT = `apps/gateway/asyncapi.yml` → `@asyncapi/parser` 校验 + `json-schema-to-typescript` 生成 `src/godotai/generated/ws-messages.d.ts`，与 handshake.ts 校验类型 AssertEqual（ws-contract-lock.ts）。drift 拦截 = `pnpm contract:check`（重生成 diff，verify 一并执行）；协议描述与保证矩阵见 [gateway-shell-protocol.md](gateway-shell-protocol.md)。drift 由壳侧契约测试锁定（schema 逐键比较；SDK 固定剥离 `$schema` 元数据键，其余含 `additionalProperties:false` 原样保留）；端到端 wire 一致性由 gateway/tests/gateway-client-compat.test.ts（真 buildApp + 壳 client 内存直连）锁定。工具 description 同样从 schemas.ts 的 `TOOL_DESCRIPTIONS` 派生。
 - **SDK 类型入口**：`AgentRuntimeEvent` / `AgentMessage` 从 `@cline/agents`（SDK 的实际类型源）导入，`@cline/sdk` 主入口不 re-export 这两个类型。
+- **模型连接（connector，2026-12-02 落地；同日修正为 per-send 选择 + 模型复数集）**：连接+模型参数 = 发送载荷指定（`chat:send` 载荷 `{text, connectorId, modelId}`），env API key 路径退役、无全局激活语义。provider 白名单目录（`main/chat/providers.ts`，后端定义：minimax-cn / deepseek / glm / custom，统一 openai-compatible 直连面、baseUrl 显式声明）经 IPC 投影前端；connector = 连接实例（name/providerId/**customModels 模型增量**/apiKey/baseUrl 覆盖/**enabled**），CRUD 存 `~/.anfogame/connectors.json`（跨项目共享、原子写回）。**模型是复数的**：可用模型有效集 = provider 目录清单 ∪ connector 额外添加（customModels 增量落盘，目录清单 = 模型 SSOT——目录升级自动带入新模型）；存量单值 modelId 文件装载时迁移（目录内并入、目录外进增量）。apiKey 加密载体自描述（`{enc:'safeStorage'|'plain'}`）：生产 = Electron safeStorage（`apikey-cipher.ts` 组合根注入，不可用即 `E_CONNECTOR_CRYPTO` fail-fast 不降级），bun 脚本/单测 = plain 直通（形态不匹配解密即抛）；密文形态非法/解密失败/目录外 provider 条目隔离跳过。**发送装配**：`pickSendConnector` 按载荷 (id, modelId) 解析（连接不存在/停用/模型不在清单 → `E_CHAT_NO_CONNECTOR` fail-fast 不回落），Agent 每 send 重建（构造廉价、MCP 控制器独立复用、快照 restore 播种零损失——连接变更即时生效，CRUD 无需重建）；无启用连接同码拒绝。「测试连接」= `GET {baseUrl}/models` 探测鉴权（零 token 成本、redirect 禁跟随、10s 超时、显式点击触发）。**选择器 UI**：输入区发送旁 shadcn-vue Select，optgroup 按连接（名称（厂商））、选项 = 该连接各模型；停用连接不出现；选中值 localStorage 记忆（`anfogame.chat-connector`，origin 级 `连接id::模型` 复合），残值失效回落第一个启用连接（仅默认值回落）；运行中切换不影响在途 run。数据单源 = `useConnectors` 模块单例（选择器与设置面板共享）。UI = 统一 SettingDialog（shadcn-vue Dialog + Tabs，左侧竖排 tabs：连接/MCP/技能；三面板独立装载互不共享状态，侧栏入口「设置」）。
+- **shadcn-vue 组件层（2026-12-02 引入）**：壳 renderer 补齐 shadcn-vue 实现（此前仅 Lyra 风格 token 手写、无组件层）：`reka-ui` + `clsx`（`tailwind-merge`/`class-variance-authority` 已有）+ `components.json`（CLI 配置）+ `lib/utils.ts` `cn()` + `components/ui/`（button/input/label/checkbox/switch/select/dialog/tabs/badge——reka-ui 基座官方形态）。现有 Lyra token（方角 radius 族/mono 字体/紧凑）直接被组件继承，视觉基调不变、控件密度升到 shadcn 标准规格。**适用边界：新 UI 一律 shadcn-vue**；存量手写界面（chat 舞台/侧栏/launcher 等）后续另起任务重构，路过时顺迁。
+- **思考内容分离（reasoning_split 注入）**：MiniMax 扩展参数 `reasoning_split` 缺省（false）时思考以 `<think>` 标签内嵌 content 文本流返回，SDK/AI SDK 均不解析该标签（思考污染正文）；`true` 时思考走独立 `reasoning_content` 字段，AI SDK openai-compatible 原生读取转 reasoning 流，投影/渲染链路零改动。SDK 配置面无请求体扩展口（`@ai-sdk/openai-compatible` 参数白名单固定、gateway options 仅协议特定项），故以 provider 目录的 `requestBody` 声明 + `createProviderFetch` scoped fetch 注入请求体——仅拦截发往该 provider 端点的 JSON POST，其余请求原样透传。Agent 高级形态（`new Agent({ model })`）与友好配置（providerId/modelId）内部路径完全一致（`createGateway(providerConfigs).createAgentModel`），行为零漂移。多轮思维链连续性不受影响：快照保留完整消息，assistant 消息序列化时回写 `reasoning_content`。
 - **zod 版本对齐**：createTool 的 zod 重载绑定 SDK 内部 zod@3 类型，壳用 JSON Schema 重载（`z.toJSONSchema`，壳与 gateway 同为 zod@4 同一实例）；运行时校验仍由 gateway zod `.strict()` 面承担。
 - **SDK bundle**：`@cline/sdk` 与 `@cline/agents`（后者在壳 dependencies 且 ESM-only 无 main 导出）都必须 bundle 进 CJS main——`externalizeDepsPlugin({ exclude: ['@cline/sdk', '@cline/agents'] })`；只排 sdk 时 agents 被 externalize，运行时 `ERR_PACKAGE_PATH_NOT_EXPORTED`（活体首跑实测）。optional peer `posthog-node` 以 fail-fast stub alias 顶替（遥测显式关闭，stub 被构造即抛错）。
 - **CDP 活体验证通道**：`ANFOGAME_CDP_PORT` 显式设置时 main 以 `app.commandLine.appendSwitch('remote-debugging-port', …)` 开启（45 实测命令行 `--remote-debugging-port` 开关不生效，必须 appendSwitch）；默认关闭，产品行为不变。活体冒烟脚本 = `scripts/chat-mock-smoke.mjs`（CDP 驱动真实 renderer：composer 输入 → 流式断言 → 工具卡 → abort 收敛，7 项断言，生命周期自治按 PID 树杀）。
@@ -252,7 +260,7 @@ main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）�
 - **折叠状态机违约面**：run 外事件（含 reasoning-delta）、并发 run-started、重复 toolCallId、tool-result 先于 tool-call、无 run 时 run-finished——一律抛错由订阅方结构化展示，不静默吞。用户消息不经事件流（main 不回显），发送路径直接 append。thinking（M3 reasoning）段：尾随 reasoning part 累积、text 交错时分段（与快照投影同一语义）；渲染 = MessageReasoning（流式展开灰字 → 结束自动折叠「已思考」，可手动展开）。
 - **run 生命周期**：send 单飞（`E_CHAT_RUNNING`）；一切 run 有终态（completed/aborted/error），abort 路径以 `abortRequested` 标志区分中止与真错误；mock 流定时器在 send finally 与 dispose 双兜底清理，无永久 running。**run 进行中允许切换会话**：事件 threadId 与工具 session 归属锚定在途 run（`runState`），切会话只改视图；切回在途会话以附加续流模式重建 run 容器（`beginLiveRun`），run 结束后快照回填完整历史。归档/删除运行中会话仍拒绝（`E_CHAT_RUNNING`）。
 - **editor_start 幂等**（boot 绑定后）：同项目已在运行 → 直接返回当前状态，不杀不重启（否则 agent 每轮调用 editor_start 都会重启编辑器，readiness 反复 importing/ready 刷屏）。
-- **chat 配置惰性校验**：agent 模式缺 `ANFOGAME_CHAT_API_KEY` 时首次 send 抛 `E_CHAT_NOT_CONFIGURED`（业务错误），不在壳启动期阻塞窗口收编等非 chat 功能。发送期业务错误（未进 run）由 useStageChat 的 `sendError` 内联结构化展示，不进投影状态机（事件流违约守卫保持纯净）。
+- **chat 配置惰性校验**：agent 模式发送时所选连接不存在/停用（或无启用连接）→ `chat:send` 抛 `E_CHAT_NO_CONNECTOR`（业务错误，message 引导重选或 设置 → 连接），不在壳启动期阻塞窗口收编等非 chat 功能。发送期业务错误（未进 run）由 useStageChat 的 `sendError` 内联结构化展示，不进投影状态机（事件流违约守卫保持纯净）；无启用连接时输入区发送按钮前置禁用（UI 防呆 + main fail-fast 双保险）。
 - **渲染工具卡**：MessageToolCall.vue（`#tool-call` slot，`useAuiState(s => s.part)` 取状态面）= tool-fallback 等价物；渲染 名称/运行态/参数(argsText)/结果(截断 JSON，isError 红显) 。MessagePrimitiveParts 具名 slot（text/reasoning/tool-call）逐 part 渲染。
 
 ### 8.3 gateway 工具面接线与会话持久化（M3 实施）
@@ -261,9 +269,10 @@ main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）�
 - **统一出站出口（main/gateway/client.ts）**：壳内一切 gateway HTTP 调用单点（业务代码禁裸 fetch），目标恒 loopback、`redirect: 'error'`。信封 `{c,data,message}` 解包唯一在此；非 200/非 JSON/形状违约 fail-fast `E_GATEWAY_BAD_RESPONSE`。工具调用经聚合面 `POST /tools/:name`（与 MCP/HTTP 驾驶者同一审计管线），业务与传输失败都以结构化 `ToolOutcome` 返回（`isError` 工具结果回传模型，run 不因单次失败中断，模型可自纠）；壳 UI 的严格形态（callToolStrict）业务错误上抛交 IPC 信封。
 - **工具契约（chat/gateway-tools.ts）**：executor 返回结构化 outcome，包装为 SDK `{output, isError:true, output:{code,message}}`；schema/description 仍从 `@anfogame/gateway/schema` 派生（P0 契约不变）。electron-vite main 段 `@anfogame/gateway` 加入 bundle 排除名单（exports 指向 TS 源码，external 后 require 无法加载；P0 时 buildGatewayTools 未被引用被 tree-shake 掩盖了该问题）。
 - **agent 装配**：`new Agent({ ..., tools: buildGatewayTools(executor), systemPrompt })`；executor 的 session 归属与 projectId 注入按调用时的当前会话解析（构造时不绑定，会话可切换）。**模型面无项目 id**：gateway-tools 对项目作用域工具（editor_start/test_run）剥掉 projectId 入参（schema 从 SSOT 派生 omit），executor 经 `withProjectScope` 回填会话绑定项目；gateway 侧再以「缺省=全局选中」兜底（双层作用域解析：会话绑定优先，未绑定回落选中）。systemPrompt 为工具面语义简报（会话绑定项目上下文、editor_*/test_run 迭代、res:// 路径监禁、审计归属；不含 project_*——建项目/登记是壳 UI 概念）。
-- **会话持久化（SSOT = gateway SQLite）**：`chat_threads` 表（id/session_id/**project_id**/title/snapshot/archived_at/时间戳），恒项目绑定（创建时校验项目存在且未归档）；一个 thread 1:1 一个 gateway session（`POST /chat-threads` 即 beginSession，source=http/agent=shell-chat，工具调用记账经 `x-anfogame-session` 归属）。快照 = `AgentRuntimeStateSnapshot` 全量 JSON，每次 run 终态整体覆盖（自收敛）；run 前从会话历史 `agent.restore()` 播种。持久化失败不吞（日志留痕）也不改 run 终态。thread 与 session 行解耦：删 thread/删项目保留 session（记账历史不丢）。**归档软删**：`archived_at` 标记 + 列表默认过滤（无解除归档面，管理 UI 后续）；`GET /chat-threads?projectId=` 按项目 reload（侧栏数据源）。渲染投影 = `chat/snapshot.ts` 从快照派生 `ChatMessage[]`（与事件投影同一目标模型；text/reasoning/tool-call 投影，image/file/media 忽略，结构守卫违约 fail-fast）。
+- **会话持久化（SSOT = gateway SQLite）**：`chat_threads` 表（id/session_id/**project_id**/title/snapshot/archived_at/时间戳），恒项目绑定（创建时校验项目存在且未归档）；一个 thread 1:1 一个 gateway session（`POST /chat-threads` 即 beginSession，source=http/agent=shell-chat，工具调用记账经 `x-anfogame-session` 归属）。快照 = `AgentRuntimeStateSnapshot` 全量 JSON，每次 run 终态整体覆盖（自收敛）；run 前从会话历史 `agent.restore()` 播种。持久化失败不吞（日志留痕）也不改 run 终态。thread 与 session 行解耦：删 thread/删项目保留 session（记账历史不丢）。**归档软删**：`archived_at` 标记 + 列表默认过滤（无解除归档面，管理 UI 后续）；`GET /chat-threads?projectId=` 按项目 reload（侧栏数据源）。渲染投影 = `chat/snapshot.ts` 从快照派生 `ChatMessage[]`（与事件投影同一目标模型；text/reasoning/tool-call 投影，image/file/media 忽略，结构守卫违约 fail-fast）；**宿主注入 user 消息不投影**——SDK beforeRun hook 的 `<hook_context>` 上下文与 run 提醒以 `role=user` + `metadata.displayRole:'system'` 落快照（必须保留：模型上下文与 restore 播种依赖），SDK 契约即「displayRole: "system" 对 client transcript 隐藏」，投影按此标记过滤，否则舞台会把它按 role=user 右对齐渲染成「用户发的」。
+- **标题落定（main 单点，2026-12-03 重构）**：会话标题在 **run 终态由 main 对占位标题改名**（`settleThreadTitle`：占位标题 + 快照首条「真实用户」文本——`firstUserTextFromHistory` 跳过 displayRole=system 宿主注入——经 `titleFromText` 截断 ≤24 字符后 gateway PATCH；mock 同机制内存改名）。失败仅留痕不改 run 终态（与快照持久化同风格）；renderer 在 run-finished 后重拉会话列表（`loadSessions`）收敛显示。替代旧机制——renderer 曾在 draft 转正时记瞬态 `pendingFirst*`、run-finished 后经 `chat:threads:rename` IPC 改名，该链路在任何生命周期断档（app 重启/dev 热重载、首条消息发送失败后换进程重试、run 中切走会话、run 期间关窗）下都会**永久丢失标题**（实测：连接未配置时建线程 → 一小时后重发成功 → 标题恒「新会话」），且改名 IPC 面已随之拆除（`chat:threads:rename` + `ChatService.renameThread` 删除；gateway PATCH 与 `GatewayClient.renameThread` 保留供落定使用）。占位标题常量 SSOT = gateway `CHAT_THREAD_PLACEHOLDER_TITLE`（api.ts 导出，app.ts createThread 缺省消费），壳侧 `shared/title.ts` 零依赖镜像（renderer 不打包 gateway），跨包漂移由 `tests/thread-title.contract.test.ts` 对比两常量锁定。
 - **gateway HTTP chat-thread 面**：`POST/GET /chat-threads`（create 必带 projectId；list 默认过滤已归档、`?projectId=` 过滤）、`GET /chat-threads/:id`、`PUT /chat-threads/:id/snapshot`、`PATCH /chat-threads/:id`（{title?, archived?} 至少一项）、`DELETE /chat-threads/:id`，全部挂 token guard；body zod `.strict()`。契约模块 `src/http/api.ts`（body schema + DTO 类型）经包导出 `@anfogame/gateway/api` 供壳侧派生类型。app.ts 补 `onError` 统一映射：GatewayError → 200 + 错误信封，非业务错误 → 500 E_INTERNAL（日志留痕）。错误码全集见 openapi.yml EnvelopeError enum（新增 `E_PROJECT_NOT_SELECTED`：未指定 projectId 且无全局选中）。
-- **IPC 面（shared/ipc.ts SSOT）**：workspace 级 `chat:threads:list/new/archive/select/rename/delete` + `chat:send/abort/events` + `shell:embed/release/stage-rect/events`（全部按 sender 窗口路由到所属配套会话）；manager 级 `project:read-meta/create/update/precheck` + `app:launch-project/running-projects` + `dialog:pick-directory` + `app:companion-status`（send）。归档/删除在 run 进行中拒绝（`E_CHAT_RUNNING`）；切换会话 run 中允许（threadId 分流），仅归档/删除运行中会话在 renderer 侧前置禁用 + main fail-fast。
+- **IPC 面（shared/ipc.ts SSOT）**：workspace 级 `chat:threads:list/new/archive/select/delete` + `chat:send/abort/events`（send 载荷 `{text, connectorId, modelId}`）+ `chat:providers/connectors/connector:save/delete/test`（连接管理，per-send 选择语义见 §8.2 模型连接条目）+ `shell:embed/release/stage-rect/events`（全部按 sender 窗口路由到所属配套会话）；manager 级 `project:read-meta/create/update/precheck` + `app:launch-project/running-projects` + `dialog:pick-directory` + `app:companion-status`（send）。归档/删除在 run 进行中拒绝（`E_CHAT_RUNNING`）；切换会话 run 中允许（threadId 分流），仅归档/删除运行中会话在 renderer 侧前置禁用 + main fail-fast。
 - **manager 页数据面（composables/useLauncher.ts）**：项目清单 = localStorage 路径列表（`anfogame.project-paths`）+ 逐行 `project:read-meta`（磁盘事实源 project.json，失同步以磁盘为准）；添加 = 选目录 → precheck → 缺插件/补丁时确认安装 → 写 project.json + 入列；「移除出列表」即归档；启动按钮 = `app:launch-project`（重复启动聚焦已有窗）+ 运行中徽标（`app:running-projects`）。
 - **workspace 绑定（composables/useWorkspace.ts）**：projectId 取自窗口 query（不可切换）；`runningThreadId`（ChatEvent threadId 驱动）为侧栏运行指示单源；draft 占位会话生命周期（新建 → 首条消息 `chatThreadsNew()` 转正（gateway stamp 本窗项目）→ 切走清理）；配套状态徽标消费 `app:companion-status`（gateway/editor starting|ready|error）。状态单源在 main（`CompanionSession.status`），renderer 重载后经 `app:companion-status-of` 拉取回填 + 订阅推送双保险——刷新/重载不再恒显 starting，关窗仍停配套（closed → dispose）。
 - **项目感知试玩与场景预览（workspace FileManager.vue，每窗独立 EmbedController）**：launcher 参数化（`launchGodotProject` 直启内核，PlayTarget 三臂 demo/project/project-scene）；`EmbedController.embed(PlayTarget)` 恒收编本窗绑定项目（按配套项目目录直启带渲染实例并 `--wid` 收编，不经编辑器；project-scene 臂可直跑项目内指定场景，见 §10）；运行态与页面操作解耦（切会话不打断），floating 降级展示 reason，窗关闭随配套 dispose。stage div 经 stage-follow 帧采样上报矩形（M0 跟随链路复用；多窗各自独立 worker 与时序门）。
@@ -279,14 +288,14 @@ main 开 workspace 窗并启动配套（gateway spawn + editor_start 常驻）�
 
 ### 8.5 agent 扩展：MCP server 工具 + skills（2026-12-02 落地）
 
-chat agent（轻量 `Agent`）的工具面从「gateway 聚合」扩为「gateway + MCP + load_skill」，配置 UI 挂 workspace 侧栏（McpSettingsDialog）。机制与取舍：
+chat agent（轻量 `Agent`）的工具面从「gateway 聚合」扩为「gateway + MCP + load_skill」，配置 UI 挂 workspace 侧栏（统一 SettingDialog 的 MCP tab，原 McpSettingsDialog 已并入）。机制与取舍：
 
 - **配置面（chat/mcp-config.ts）**：Cline settings 兼容格式 `{ "mcpServers": { "<name>": 条目 } }`；条目 = 扁平 transport（stdio `{type,command,args?,cwd?,env?}` / `{type:'sse'|'streamableHttp',url,headers?}`）+ 注册级 `disabled?`/`timeout?`（settings 键 timeout → SDK 注册级 timeoutSeconds）。两层：项目 `<项目>/.anfogame/mcp.json` + 全局 `~/.anfogame/mcp.json`，**同名项目覆盖全局**。条目校验 SSOT = SDK `parseMcpServerRegistration`（本地零复制 schema；契约测试锁 shared DTO ↔ SDK round-trip）。写回 = temp 文件 + rename 原子替换。保存名三层防线：字符集受限、不含 `__`（SDK MCP 工具命名分隔符）、不与 gateway `TOOL_NAMES`/`load_skill` 冲突。
 - **连接面（chat/mcp-controller.ts）**：`InMemoryMcpManager` + `createDefaultMcpServerClientFactory`（stdio/SSE/streamableHttp）+ 每连通 server `createMcpTools`（工具名天然 `<server>__<tool>`，单次调用超时 30s）。**agent 生命周期级**：`ensureAgent`（首次 send）与 `chat:mcp-servers`（设置对话框）共享同一 `ensureConnected` 单飞；**per-server 隔离**——连接失败仅记 error 状态并跳过该 server 工具，其余照常（外部依赖天然可能挂；状态经 IPC 可见，不静默）。`disabled` server 不连接不产生工具。
 - **错误分界（fail-fast vs 隔离）**：配置文件 JSON/结构损坏 = `E_CHAT_MCP_CONFIG` fail-fast（首抛于 ensureAgent/配置读取，message 带文件路径）；单条目 schema 不合法 = 隔离进 invalid 清单，状态面以 `transportType: 'invalid'` 的 error 行可见；删除不存在的 server = `E_CHAT_MCP_NOT_FOUND`。
 - **skills（chat/skills-controller.ts）**：三根目录按优先级 `项目 .anfogame/skills` > `~/.anfogame/skills` > `~/.agents/skills`（用户通用技能库），同名先到先得。解析 SSOT = SDK `parseAgentSkillMarkdown`（Agent Skills 规范严格：frontmatter name+description 必填），坏技能隔离进 skipped + warn。**run 生命周期级**：`hooks.beforeRun` 每轮重扫磁盘，经 `appendContext` 注入 `<available_skills>` 索引（无技能不注入 hook context 消息）——技能改动下一轮 run 即生效，无需重建 agent；`load_skill` 工具调用时重扫读盘（新鲜读），名字监禁（首字符字母/数字 + 单段 slug，无路径穿越面）。
 - **重建语义（chat:agent-reload / 配置 save·delete）**：`assertNotRunning`（E_CHAT_RUNNING，与 thread 写操作同不变式）→ 写盘 → `agent = null` + 旧 manager `dispose()`（SDK 负责终止其 spawn 的 stdio 子进程，R6）→ 下次 send 重建。历史 SSOT = gateway 快照（`restore()` 每 run 重播种），重建零损失。手工改配置文件经对话框「重载配置」或重开 workspace 生效（无 fs watch）。
-- **IPC 面（shared/ipc.ts SSOT）**：`chat:mcp-servers`（有效面 `McpServerView[]`，mock 模式恒 `[]`）、`chat:skills`（`SkillView[]`）、`chat:mcp-config:get`（`{layer}` → 原始条目，坏条目不回显）、`chat:mcp-server:save/delete`（`{layer, name, entry}`）、`chat:agent-reload`；全部 workspace 级按 sender 窗路由。renderer 入口 = SessionSidebar footer「MCP」按钮 → McpSettingsDialog（有效面 + 两层 CRUD 表单 + 技能只读列表 + 重载）。
+- **IPC 面（shared/ipc.ts SSOT）**：`chat:mcp-servers`（有效面 `McpServerView[]`，mock 模式恒 `[]`）、`chat:skills`（`SkillView[]`）、`chat:mcp-config:get`（`{layer}` → 原始条目，坏条目不回显）、`chat:mcp-server:save/delete`（`{layer, name, entry}`）、`chat:agent-reload`；全部 workspace 级按 sender 窗路由。renderer 入口 = SessionSidebar footer「设置」按钮 → SettingDialog 的 MCP tab（有效面 + 两层 CRUD 表单；技能为独立只读 tab，重载按钮在 MCP tab 头）。
 - **边界**：v1 不支持 MCP OAuth（远程鉴权走 headers 手动带 token）；只桥接 tools（resources/prompts 不做）；mock 模式跳过全部扩展；`metadata`/`oauth` 等手工写入的 SDK 高级字段经 UI 重存会丢弃；MCP 配置不进 gateway MCP 面（外部 agent 驾驶者不吃这套配置）。
 - **验证**：无 LLM 单测 65 例（fake client factory 进程内测连接隔离/单飞/工具桥接、临时目录测配置与技能、契约 round-trip）；真实 stdio server + 真实 LLM 的活体验收显式触发（不入默认测试集）。
 
@@ -296,6 +305,7 @@ chat agent（轻量 `Agent`）的工具面从「gateway 聚合」扩为「gatewa
 - **亮暗双主题**：shadcn 令牌集（background/foreground/card/popover/primary/secondary/muted/accent/destructive/border/input/ring/chart-1..5 + `--radius`）定义在 `assets/main.css` 的 `:root`（亮）与 `.dark`（暗，navy 调沿袭旧壳）；class 策略 `@custom-variant dark`，`.dark` 挂 `<html>`（index.html 默认带），切换 = renderer `classList.toggle('dark')`，选择持久化 localStorage（`anfogame.theme`，useTheme 单点，启动恢复）。`@theme inline` 完成令牌 → Tailwind 颜色/圆角映射；默认字体 `--font-sans` 即 mono 族（ui-monospace/Cascadia/Consolas，CJK 回退雅黑），`--font-mono` 同栈。Tailwind 扫描根显式声明 `@source '../'`（= src/renderer/src），不依赖自动检测隐式根。
 - **对话框/抽屉（@anfo/vite-dialogs-plugin）**：renderer vite 插件单点注册（electron.vite.config.ts，`dir = src/renderer/src/dialogs`）；`*Dialog.vue` / `*Drawer.vue` 落盘即自动登记为 `import { dialogs } from 'virtual:dialogs'` 的类型安全调用——props 与 expose 全推导（生成 `dialogs.d.ts` 随库提交，插件在 dev/build 启动时重生成）。组件内 `useDialogContext<T>()` 取 resolve/reject，`defineExpose<DialogExposed<T>>(createDialogExpose<T>())` 声明返回类型；无值 resolve 分支不存在 `value`，调用侧按 `'value' in result` 收窄。每个对话框是隔离 `createApp`：需共享插件时 `configureDialogs({ use: [...] })`；当前对话框仅用 Tailwind 全局样式，无需注入。**类型源（实测教训）**：插件 1.0.8 生成的 d.ts 引用外部包 `vue-component-type-helpers`，vue-tsc 3.x 不再随发、全树缺失时类型机械**静默降级为 any**（props 槽漂移成 expose 值，调用侧检查失真且无报错）——shell 以精确 devDep `vue-component-type-helpers@3.3.14`（与 vue-tsc 同版本）顶替；插件 1.0.9 起已改为内联 helpers 进生成前导（self-contained），devDep 已移除；2026-12-02 依赖从本地 link 切换为线上 ^1.0.9（本地 checkout 移除后 junction 断链，dialogs.d.ts 的 runtime 导入路径随再生成切到 pnpm 副本）。
 - **原型→真实交接（2026-12-02 落地）**：原型约束（零功能/仅交互样式）已解除——项目 CRUD（三模式）、会话 CRUD（恒项目绑定 + draft 转正 + 归档软删）、GamePreview 实机收编、Agent Chat（MiniMax M3 写死 + thinking 渲染 + 工具卡）全部接真实机制；旧原型废止组件（ProjectsSidebar/ChatPanel/ThreadList/ToolCard/store/EmbedStage/ProjectPanel）已物理删除，机制层（chat/projection.ts、chat/runtime.ts、stage/stage-follow.ts、stage/useStageFollow.ts）保留复用。UI 约定沿用（无角色标签、空态无容器、无顶栏、主题切换在侧栏 footer、4px 网格间距、chrome 层 px-3 / 舞台层 px-6、会话行缩进 pl-6/8 对齐）。FileManager 已挂回右列（真实文件树 + 场景预览双入口，见 §10）；GamePreview.vue 卸载留盘可换回。
+- **滚动基建（anfo Scroll + AutoScrollView，2026-12-03 落地，移植自 deploy-anfomovie 快照提取件）**：三层体系——① `components/anfo/Scroll.vue`（与 CLI 生成的 `components/ui/` 区分的自研基础件）：滚动容器 + 自绘 overlay 细滚动条（6px 胶囊滑块；原生滚动条不支持 CSS transition，做不了「默认隐藏、hover/滚动渐显」，故隐藏原生条自绘滑块）；轴 `y`/`x`/`both`；滚轮路由固定规则（双轴可滚时普通滚轮垂直、shift+滚轮水平显式接管、ctrl/⌘ 与到达边界放行滚动链）；ResizeObserver+MutationObserver 驱动滑块几何重算；expose `scrollTo/scrollBy/recalc/viewport`（viewport = 真实滚动元素，供封装件直接读写 scrollTop/scrollHeight）+ scroll 事件再抛出。② `components/AutoScrollView.vue`：贴底跟随行为封装——onScroll 只更新 nearBottom 不强制滚动（强滚会把用户拉回底部表现为「滚不动」）；内容变化（childList+subtree+characterData 三开，覆盖流式文本/markdown 增高/列表新增）经 MutationObserver 且 nearBottom（距底 ≤80px）时 scrollToBottom，用户上翻阅读不打断、滚回 ≤80px 自动恢复；距顶 ≤40px emit `reachTop`；prepend 经 `preserveScrollPosition` 按高度增量补偿视口（补偿滚动被一次性标记排除不误触发 reachTop）；**`initialToBottom=false` 跳过挂载初始滚底（本项目扩展项）**——完成后手动展开/一次性插入的内容应停在开头，流式跟随不受影响（nearBottom 初始仍 true）。③ 业务区挂载：全 8 个纵向滚动区（messages/思考/工具结果/会话列表/文件树/项目列表/设置内容）挂 Scroll，其中流式/内容增长三区（StageMessages messages、MessageReasoning 思考、MessageToolCall 结果）加 AutoScrollView 贴底跟随。取舍：拖拽态滑块 = primary 纯色（`--primary` 随主题切换），不用源项目品牌渐变（本仓无 `--anfo-primary-from/to`，不为此加变量）；消息区不用 assistant-ui `ThreadPrimitiveViewport`（0.0.8 自带贴底）而统一走 AutoScrollView——全区域同一套机制与滚动条视觉，且收敛对 0.0.x 包的调用面，发送/run 启动滚底由 StageMessages `watch(state.isRunning)` 补齐；切换会话滚底零接线（App 以 `:key` 重建子树 → 挂载初始滚底，loadHistory 异步插入时 nearBottom 初始 true 经 MutationObserver 跟随，双保险）；composer textarea 与 markdown `pre` 保留 UA 原生滚动条（受控 textarea 无子内容无法包裹；pre 在 v-html 字符串内无法挂 Vue 组件）；工具入参区不设 overflow-x 类（pre-wrap+break-all 任意字符折行，永不横滚）；`reachTop`/`preserveScrollPosition` 能力保留暂无消费方（loadHistory 全量装载无分页）；使用约定 = 尺寸约束类（max-h-*/flex-1 min-h-0）放 Scroll 根节点、布局/内边距放 slot 内容包裹元素或 viewportClass。
 
 ## 10. 场景预览与项目文件树（2026-12-02 落地）
 

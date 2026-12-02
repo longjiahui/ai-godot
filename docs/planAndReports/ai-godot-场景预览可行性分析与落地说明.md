@@ -168,7 +168,7 @@ fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
 5. **preload 透传**：embed 载荷 + fsTree。验收：typecheck 绿（node/web 两个 tsconfig 都过）。
 6. **renderer**：useFileManager 重写（真实装载）→ FileManager.vue 状态机与布局 → App.vue 挂回交换。验收：`pnpm -C apps/shell typecheck`（vue-tsc）全绿。
 7. **活体验证**（§6）。
-8. **文档同步**：`docs/DESIGN.md` 增「场景预览」机制小节（机制/取舍/互斥语义），随代码同一提交（Conventional Commits，如 `feat(shell): 场景预览——fs:tree 文件树 + embed scenePath 直跑指定场景收编预览`）。**不 push、不合 main，交用户审。**
+8. **文档同步**：`docs/specs/DESIGN.md` 增「场景预览」机制小节（机制/取舍/互斥语义），随代码同一提交（Conventional Commits，如 `feat(shell): 场景预览——fs:tree 文件树 + embed scenePath 直跑指定场景收编预览`）。**不 push、不合 main，交用户审。**
 
 ## 6. 验证方案
 
@@ -211,4 +211,4 @@ fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
 | `apps/shell/src/renderer/src/components/FileManager.vue` | 重写：真实树 + 场景预览状态机 + 播放态布局 |
 | `apps/shell/src/renderer/src/App.vue` | 右列 GamePreview ↔ FileManager 交换 |
 | `apps/shell/tests/tree.test.ts`（新） | fs:tree 单测 |
-| `docs/DESIGN.md` | 场景预览机制小节（随代码同提交） |
+| `docs/specs/DESIGN.md` | 场景预览机制小节（随代码同提交） |

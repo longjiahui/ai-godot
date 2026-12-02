@@ -1,7 +1,7 @@
 # anfogame · clineSDK
 
 > Cline SDK（`@cline/sdk`）在壳内 chat agent（M3）的选型结论与集成机制。只写「仍然为真的机制与取舍」。
-> 纲领与里程碑见 [PLAN.md](../PLAN.md)，既有机制见 [DESIGN.md](DESIGN.md)。
+> 纲领与里程碑见 [PLAN.md](../../PLAN.md)，既有机制见 [DESIGN.md](DESIGN.md)。
 > 评审定稿：2026-12-01，SDK `@cline/sdk@0.2.2`，Electron 45.5.0（内置 Node 24.22.3）实测。
 
 ## 1. 选型结论
@@ -40,7 +40,7 @@
 ### 4.1 MCP / skills 接入事实（2026-12-02 落地，SDK 0.2.2 实测）
 
 - **全部从 `@cline/sdk` 主入口 re-export，零新依赖**：`InMemoryMcpManager` / `createDefaultMcpServerClientFactory`（stdio/SSE/streamableHttp）/ `createMcpTools` / `parseMcpServerRegistration` / `parseAgentSkillMarkdown`。
-- **接线形态**：轻量 `Agent` 配置面直配 `tools` + `hooks`（**不走 plugins**——全部异步装配可在构造 Agent 前完成，控制器模式比 plugin 间接层更可测）；`hooks.beforeRun` 返回 `{ appendContext }` 每轮注入 skills 索引（SDK 契约：注入为 run 首请求前的 `<hook_context>` user 消息，返回 undefined 不注入）。
+- **接线形态**：轻量 `Agent` 配置面直配 `tools` + `hooks`（**不走 plugins**——全部异步装配可在构造 Agent 前完成，控制器模式比 plugin 间接层更可测）；`hooks.beforeRun` 返回 `{ appendContext }` 每轮注入 skills 索引（SDK 契约：注入为 run 首请求前的 `<hook_context>` user 消息——`role=user` + `metadata.displayRole:'system'`、与触发消息同毫秒 createdAt，SDK 注释明言「displayRole: "system" 对 client transcript 隐藏」，宿主投影/标题派生必须按该标记过滤；返回 undefined 不注入）。
 - **MCP 实测事实**：`createMcpTools` 产物工具名 = `{serverName}__{toolName}`（超长做截断处理），`execute` **直接返回 callTool 原始结果**（非 `{output}` 包装——与 `createTool` 的包装形态不同，SDK 运行时两者都接受）；settings 条目接受**扁平形态**（stdio/url 两臂 + `disabled`/`timeout`，`timeout` 为 settings 键 → 注册级 `timeoutSeconds`），坏条目 `parseMcpServerRegistration` 抛错（支撑 per-entry 隔离）；`registerServer` 的连接时机以 `listServers()` 状态校验 + 显式 `connectServer` 补连兜底（不依赖急切/惰性假设）。
 - **skills 实测事实**：`parseAgentSkillMarkdown(content, directoryName)` 严格校验 Agent Skills 规范（frontmatter name+description 必填，缺即抛）；skills 发现 = 自制目录扫描（`<root>/<name>/SKILL.md`）+ 该解析器，不走 ClineCore 的 config/watcher 体系。
 - 机制与配置面详情见 [DESIGN.md §8.5](DESIGN.md)。

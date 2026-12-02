@@ -1,6 +1,6 @@
 # anfogame
 
-把「现成的 Godot」变成 agent 一等公民、双驾驶者平等驱动的游戏生成工具。纲领与里程碑见 [PLAN.md](PLAN.md)，机制与取舍见 [docs/DESIGN.md](docs/DESIGN.md)。
+把「现成的 Godot」变成 agent 一等公民、双驾驶者平等驱动的游戏生成工具。纲领与里程碑见 [PLAN.md](PLAN.md)，机制与取舍见 [docs/specs/DESIGN.md](docs/specs/DESIGN.md)。
 
 ## 环境要求
 
@@ -40,7 +40,7 @@ pnpm test           # 单测（shell vitest + gateway bun test）
 
 ## gateway（M1）
 
-**项目配套聚合面**（gateway boot env 绑定单项目，随项目启动）：session 记账 / test_run / headless 看护 / godot-ai TS 翻译层。机制见 [docs/DESIGN.md](docs/DESIGN.md)；TS 协议规格见 [apps/gateway/docs/protocol.md](apps/gateway/docs/protocol.md)。
+**项目配套聚合面**（gateway boot env 绑定单项目，随项目启动）：session 记账 / test_run / headless 看护 / godot-ai TS 翻译层。机制见 [docs/specs/DESIGN.md](docs/specs/DESIGN.md)；TS 协议规格见 [apps/gateway/docs/protocol.md](apps/gateway/docs/protocol.md)。
 
 | 工具 | 说明 |
 |---|---|
@@ -52,4 +52,4 @@ pnpm test           # 单测（shell vitest + gateway bun test）
 
 ## 壳（M0）
 
-`pnpm dev` 启动 Electron 壳，实机收编官方 demo（`--wid` 机制）。环境变量与收编机制见 [docs/DESIGN.md](docs/DESIGN.md)。
+`pnpm dev` 启动 Electron 壳，实机收编官方 demo（`--wid` 机制）。环境变量与收编机制见 [docs/specs/DESIGN.md](docs/specs/DESIGN.md)。

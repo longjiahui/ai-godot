@@ -2,18 +2,18 @@
 
 > 本文件是 gateway 与壳（Electron main）之间协议的**描述文档**：wire 语义、端点、保证机制与变更纪律。
 > 协议的**事实来源（SSOT）是契约 spec 与其生成物**，本文只描述不改契约；改契约必须与再生成产物、本文同步同一提交。
-> godot-ai 插件↔gateway 的 WS 帧语义 file:line 证据见 [apps/gateway/docs/protocol.md](../apps/gateway/docs/protocol.md)。
+> godot-ai 插件↔gateway 的 WS 帧语义 file:line 证据见 [apps/gateway/docs/protocol.md](../../apps/gateway/docs/protocol.md)。
 
 ## 1. 契约 SSOT 与生成管线
 
 | 面 | SSOT spec | 生成物（勿手改） | 消费方 |
 |---|---|---|---|
-| HTTP（工具面 / chat 会话面 / 审计面 / 健康面） | [apps/gateway/openapi.yml](../apps/gateway/openapi.yml) | `src/http/generated/schema.d.ts`（exports `@anfogame/gateway/http-schema`） | gateway handlers 响应类型；壳 GatewayClient 的路径/方法/DTO |
-| WS（godot-ai 插件拨入面） | [apps/gateway/asyncapi.yml](../apps/gateway/asyncapi.yml) | `src/godotai/generated/ws-messages.d.ts` | gateway 握手帧类型（ws-contract-lock.ts AssertEqual） |
+| HTTP（工具面 / chat 会话面 / 审计面 / 健康面） | [apps/gateway/openapi.yml](../../apps/gateway/openapi.yml) | `src/http/generated/schema.d.ts`（exports `@anfogame/gateway/http-schema`） | gateway handlers 响应类型；壳 GatewayClient 的路径/方法/DTO |
+| WS（godot-ai 插件拨入面） | [apps/gateway/asyncapi.yml](../../apps/gateway/asyncapi.yml) | `src/godotai/generated/ws-messages.d.ts` | gateway 握手帧类型（ws-contract-lock.ts AssertEqual） |
 
 生成与 drift 拦截：`pnpm contract:gen`（重生成两个产物）· `pnpm contract:check`（再生成到临时目录逐字节 diff，verify 一并执行）。**spec 改动与生成物不同步 = verify 红。**
 
-请求体校验面：gateway 侧 zod `.strict()`（[src/http/api.ts](../apps/gateway/src/http/api.ts)，与 openapi body 对应）——形状漂移由 gateway 集成测试（[chat-threads.test.ts](../apps/gateway/tests/chat-threads.test.ts)）+ 壳兼容测试拦截。
+请求体校验面：gateway 侧 zod `.strict()`（[src/http/api.ts](../../apps/gateway/src/http/api.ts)，与 openapi body 对应）——形状漂移由 gateway 集成测试（[chat-threads.test.ts](../../apps/gateway/tests/chat-threads.test.ts)）+ 壳兼容测试拦截。
 
 ## 2. 正确性保证矩阵（谁锁什么）
 
@@ -21,7 +21,7 @@
 |---|---|---|
 | 编译期 | 壳 import 生成 `paths` 类型 → openapi-fetch 路径字面量方法 | 端点路径 / HTTP 方法 / 工具名枚举 / 查询与头参数 / DTO 形状——写错即 typecheck 红 |
 | 编译期 | AssertEqual 契约锁（client.ts / ws-contract-lock.ts / gateway-tools.contract） | spec 工具枚举 ↔ `TOOL_NAMES`（registry SSOT）；spec 信封错误臂键集；WS AuthHello/AuthResponse ↔ handshake.ts 校验类型 |
-| 测试期 | [gateway-client-compat.test.ts](../apps/gateway/tests/gateway-client-compat.test.ts)：真 buildApp + 真 SQLite + 壳 GatewayClient（fetch 注入内存直连） | 端到端 wire 一致性：thread 全生命周期 CRUD、callTool 信封 data 透传、x-anfogame-session 头归属、业务错误结构化、401 fail-closed |
+| 测试期 | [gateway-client-compat.test.ts](../../apps/gateway/tests/gateway-client-compat.test.ts)：真 buildApp + 真 SQLite + 壳 GatewayClient（fetch 注入内存直连） | 端到端 wire 一致性：thread 全生命周期 CRUD、callTool 信封 data 透传、x-anfogame-session 头归属、业务错误结构化、401 fail-closed |
 | 测试期 | gateway chat-threads.test / registry.test / protocol.test / handshake.test | 各端点行为、schema strict、WS 帧校验与 HMAC |
 | 运行期 | 壳 unwrapEnvelope（unknown 运行时收窄）+ gateway zod strict / WS strictJsonParse | 契约漂移以结构化错误暴露（E_GATEWAY_BAD_RESPONSE / E_BAD_REQUEST / 1008 关帧），不静默 |
 

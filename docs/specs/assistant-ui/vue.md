@@ -1,7 +1,7 @@
 # anfogame · assistant-ui/vue
 
 > assistant-ui Vue 绑定（`@assistant-ui/vue`）在壳内 chat 面板（M3）的选型结论与集成机制。只写「仍然为真的机制与取舍」。
-> 纲领与里程碑见 [PLAN.md](../../PLAN.md)，Cline SDK 侧见 [clineSDK.md](../clineSDK.md)，既有机制见 [DESIGN.md](../DESIGN.md)。
+> 纲领与里程碑见 [PLAN.md](../../../PLAN.md)，Cline SDK 侧见 [clineSDK.md](../clineSDK.md)，既有机制见 [DESIGN.md](../DESIGN.md)。
 > 评审定稿：2026-12-01，`@assistant-ui/vue@0.0.8`（npm registry 实查）。
 
 ## 1. 选型结论
