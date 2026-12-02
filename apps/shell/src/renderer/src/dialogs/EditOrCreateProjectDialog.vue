@@ -53,6 +53,26 @@ const name = ref(props.project?.name ?? '')
 const description = ref(props.project?.description ?? '')
 const dir = ref('')
 
+/* 创建目录记忆（仅创建链路；编辑模式路径不可改）：上次创建路径的父目录存 localStorage，
+   下次创建的选框从这起步；首次（无记忆）由 main 侧回落到用户文档目录。 */
+const LAST_CREATE_PARENT_KEY = 'anfogame.lastCreateDirParent'
+
+function lastCreateParent(): string | undefined {
+  const saved = localStorage.getItem(LAST_CREATE_PARENT_KEY)
+  return saved !== null && saved !== '' ? saved : undefined
+}
+
+/** 绝对路径的父目录（识别 \\ 与 /）；无分隔符等退化输入返回 null（不记忆）。 */
+function parentDirOf(p: string): string | null {
+  const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'))
+  return i > 0 ? p.slice(0, i) : null
+}
+
+function rememberCreateParent(projectPath: string): void {
+  const parent = parentDirOf(projectPath)
+  if (parent !== null) localStorage.setItem(LAST_CREATE_PARENT_KEY, parent)
+}
+
 const nameTouched = ref(Boolean(props.project))
 const picking = ref(false)
 const submitting = ref(false)
@@ -74,7 +94,10 @@ function onNameInput(): void {
 async function pickDir(): Promise<void> {
   picking.value = true
   try {
-    const env = await window.shell.dialogPickDirectory(isEdit.value ? '选择项目目录' : '选择目标目录（可新建空文件夹）')
+    const env = await window.shell.dialogPickDirectory(
+      isEdit.value ? '选择项目目录' : '选择目标目录（可新建空文件夹）',
+      lastCreateParent()
+    )
     if (env.c !== 0) throw new Error(`${env.c}: ${env.message}`)
     const picked = env.data
     if (picked === null) return
@@ -180,6 +203,7 @@ async function submit(): Promise<void> {
               dir: dir.value.trim()
             }
     const outcome = await callShell(window.shell.projectCreate(payload))
+    rememberCreateParent(outcome.project.path)
     resolve({ op: 'create', project: outcome.project })
   } catch (e) {
     submitError.value = e instanceof ShellError ? `${e.code}: ${e.message}` : String(e)

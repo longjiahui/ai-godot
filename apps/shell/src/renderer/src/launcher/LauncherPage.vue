@@ -114,8 +114,7 @@ onMounted(() => {
     <!-- 头部：品牌 + 新建 -->
     <div class="flex flex-none items-center justify-between border-b border-border px-6 py-4">
       <div>
-        <h1 class="text-sm font-semibold tracking-wider text-foreground">anfogame · 项目</h1>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">选择一个项目启动；配套（gateway / 编辑器 / godot-ai / MCP）随项目启动</p>
+        <h1 class="text-sm font-semibold tracking-wider text-foreground">AnfoGame</h1>
       </div>
       <button
         data-testid="launcher-create"

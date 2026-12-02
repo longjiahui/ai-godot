@@ -50,7 +50,7 @@ export const IPC = {
   appCompanionStatusOf: 'app:companion-status-of',
   /** invoke：查询当前运行中的项目 id 列表（manager 运行中徽标） */
   appRunningProjects: 'app:running-projects',
-  /** invoke：原生目录选择（Electron showOpenDialog openDirectory+createDirectory）；返回绝对路径或 null */
+  /** invoke：原生目录选择（openDirectory+createDirectory）；载荷 {title, defaultPath?}（defaultPath 非空 = 起始目录，缺省回落用户文档目录）；返回绝对路径或 null */
   dialogPickDirectory: 'dialog:pick-directory'
 } as const
 
@@ -370,4 +370,13 @@ export function isPathRefPayload(v: unknown): v is { path: string } {
   if (typeof v !== 'object' || v === null) return false
   const p = (v as Record<string, unknown>)['path']
   return typeof p === 'string' && p !== ''
+}
+
+/** 载荷守卫：目录选择 {title, defaultPath?}（defaultPath 传值必须非空串）。 */
+export function isDialogPickDirectoryPayload(v: unknown): v is { title: string; defaultPath?: string } {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  const defaultPathOk =
+    r['defaultPath'] === undefined || (typeof r['defaultPath'] === 'string' && r['defaultPath'] !== '')
+  return typeof r['title'] === 'string' && r['title'] !== '' && defaultPathOk
 }

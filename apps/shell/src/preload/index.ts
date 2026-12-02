@@ -36,9 +36,9 @@ const api = {
     ipcRenderer.invoke(IPC.projectUpdate, payload),
   /** 登记预检（只读探测 project.godot / 插件 / 配套补丁） */
   projectPrecheck: (dir: string): Promise<Envelope<ProjectPrecheck>> => ipcRenderer.invoke(IPC.projectPrecheck, { dir }),
-  /** 原生目录选择（openDirectory+createDirectory）；取消返回 null */
-  dialogPickDirectory: (title: string): Promise<Envelope<string | null>> =>
-    ipcRenderer.invoke(IPC.dialogPickDirectory, { title }),
+  /** 原生目录选择（openDirectory+createDirectory）；defaultPath 非空 = 对话框起始目录（缺省回落用户文档目录）；取消返回 null */
+  dialogPickDirectory: (title: string, defaultPath?: string): Promise<Envelope<string | null>> =>
+    ipcRenderer.invoke(IPC.dialogPickDirectory, { title, ...(defaultPath === undefined ? {} : { defaultPath }) }),
 
   /* ----------------------------- 应用（窗口流转） ----------------------------- */
   /** 启动项目配套并打开 workspace 窗（同项目重复启动 = 聚焦已有窗）；返回项目元数据 */

@@ -21,6 +21,7 @@ import {
   err,
   ok,
   isChatSendPayload,
+  isDialogPickDirectoryPayload,
   isEmbedPayload,
   isProjectCreatePayload,
   isPathRefPayload,
@@ -157,10 +158,10 @@ app.whenReady().then(() => {
   })
 
   handle(IPC.dialogPickDirectory, (payload: unknown) => {
-    if (typeof payload !== 'object' || payload === null || typeof (payload as Record<string, unknown>)['title'] !== 'string') {
+    if (!isDialogPickDirectoryPayload(payload)) {
       throw new ServiceError('E_DIALOG_BAD_PAYLOAD', 'dialog:pick-directory 载荷形状非法')
     }
-    return pickDirectory((payload as { title: string }).title)
+    return pickDirectory(payload.title, payload.defaultPath)
   })
 
   /* ----------------------- workspace 级通道（按 sender 窗口路由） ----------------------- */

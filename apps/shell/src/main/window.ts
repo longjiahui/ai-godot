@@ -18,12 +18,14 @@ function pageUrl(page: WindowPage, params?: WorkspaceParams): { file?: string; s
 
 /** 创建窗口（launcher / workspace 共用渲染 bundle，URL query 区分页面）。 */
 export function createWindow(page: WindowPage, params?: WorkspaceParams): BrowserWindow {
+  // 尺寸按页面区分：launcher（项目选择窗）紧凑（默认 480，最小 200）；workspace 保持宽幅
+  const isLauncher = page === 'launcher'
   const win = new BrowserWindow({
-    width: 1280,
+    width: isLauncher ? 480 : 1280,
     height: 800,
-    minWidth: 960,
+    minWidth: isLauncher ? 200 : 960,
     minHeight: 600,
-    title: page === 'launcher' ? 'anfogame · 项目' : 'anfogame',
+    title: page === 'launcher' ? 'AnfoGame' : 'anfogame',
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#0b0f14',

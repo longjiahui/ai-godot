@@ -3,14 +3,18 @@
  * openDirectory + createDirectory：Windows 系统选框支持就地新建文件夹（创建目标可为新空目录）。
  */
 
-import { dialog } from 'electron'
+import { app, dialog } from 'electron'
 import { ServiceError } from './errors'
 import { logger } from './logger'
 
-/** 原生目录选择：用户取消返回 null；选中返回规范绝对路径。 */
-export async function pickDirectory(title: string): Promise<string | null> {
+/**
+ * 原生目录选择：用户取消返回 null；选中返回规范绝对路径。
+ * defaultPath 非空 = 对话框起始目录；缺省/空串回落用户文档目录（manager 新建链路约定的起始位置）。
+ */
+export async function pickDirectory(title: string, defaultPath?: string): Promise<string | null> {
   const result = await dialog.showOpenDialog({
     title,
+    defaultPath: defaultPath || app.getPath('documents'),
     properties: ['openDirectory', 'createDirectory']
   })
   if (result.canceled || result.filePaths.length === 0) return null
