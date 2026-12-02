@@ -2,6 +2,7 @@
 /** 设置 → 技能面板（只读列表）：SKILL.md 发现来源 项目 > ~/.anfogame/skills > ~/.agents/skills；改动经 MCP 面板「重载配置」生效。 */
 import { onMounted, ref } from 'vue'
 import { callShell, ShellError } from '@/lib/shell'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import type { SkillView } from '../../../../shared/ipc'
 
@@ -28,9 +29,9 @@ onMounted(async () => {
       技能（SKILL.md；来源优先级 项目 &gt; ~/.anfogame/skills &gt; ~/.agents/skills）
     </h3>
 
-    <p v-if="loadError !== null" class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+    <Alert v-if="loadError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
       {{ loadError }}
-    </p>
+    </Alert>
     <p v-if="loading" class="text-muted-foreground">加载中…</p>
     <ul v-else-if="skills.length > 0" class="flex flex-col">
       <li

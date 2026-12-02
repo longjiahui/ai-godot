@@ -12,6 +12,11 @@ import { Scroll } from '@/components/anfo'
 import { isShellError } from '@/lib/shell'
 import { rowErrorText, useLauncher, type LauncherRow } from '@/composables/useLauncher'
 import type { ProjectDialogResult } from '@/dialogs/EditOrCreateProjectDialog.vue'
+import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const { rows, listError, booting, reload, refreshRunning, addDiscovered, addPathToList, removeFromList, launch } = useLauncher()
 
@@ -117,36 +122,44 @@ onMounted(() => {
       <div>
         <h1 class="text-sm font-semibold tracking-wider text-foreground">AnfoGame</h1>
       </div>
-      <button
+      <Button
         data-testid="launcher-create"
-        class="inline-flex h-7 items-center gap-1 rounded-sm bg-primary px-3 text-[11px] font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+        size="sm"
+        class="h-7 gap-1 px-3 text-[11px]"
         :disabled="busy"
         @click="openCreate"
       >
         <Plus class="size-3.5" />
         新建项目
-      </button>
+      </Button>
     </div>
 
     <!-- 列表 -->
     <Scroll class="min-h-0 flex-1" viewport-class="px-6 py-4">
-      <p
+      <Alert
         v-if="actionError !== null || listError !== null"
-        class="mb-3 rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] leading-4 text-destructive"
+        variant="destructive"
+        class="mb-3 rounded-md px-2 py-1 text-[11px] leading-4"
       >
         {{ actionError ?? (listError !== null ? `${listError.code}：${listError.message}` : '') }}
-      </p>
+      </Alert>
 
-      <div v-if="booting" class="flex items-center gap-2 py-10 text-xs text-muted-foreground">
-        <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
-        加载项目…
+      <!-- 装载骨架：与项目行卡片同构（图标位 + 双行文本） -->
+      <div v-if="booting" class="flex flex-col gap-2" aria-busy="true">
+        <div v-for="i in 3" :key="i" class="flex items-start gap-3 rounded-md border border-border bg-card/40 px-4 py-3">
+          <Skeleton class="size-4 shrink-0 rounded-md" />
+          <div class="flex min-w-0 flex-1 flex-col gap-1.5 py-0.5">
+            <Skeleton class="h-4 w-1/3" />
+            <Skeleton class="h-3 w-1/2" />
+          </div>
+        </div>
       </div>
 
       <div v-else-if="!hasRows" class="flex flex-col items-center gap-3 py-16">
         <FolderOpen class="size-6 text-muted-foreground/50" aria-hidden="true" />
         <p class="text-xs text-muted-foreground">
           还没有项目。新建一个，或
-          <button class="text-foreground underline underline-offset-2" :disabled="busy" @click="openAdd">添加已有项目目录</button>。
+          <Button variant="link" class="h-auto p-0 text-xs text-foreground underline underline-offset-2" :disabled="busy" @click="openAdd">添加已有项目目录</Button>。
         </p>
       </div>
 
@@ -155,18 +168,15 @@ onMounted(() => {
           v-for="row in rows"
           :key="row.path"
           data-testid="launcher-row"
-          class="group relative flex items-start gap-3 rounded-sm border border-border bg-card/40 px-4 py-3 transition-colors hover:bg-accent/30"
+          class="group relative flex items-start gap-3 rounded-md border border-border bg-card/40 px-4 py-3 transition-colors hover:bg-accent/30"
         >
           <FolderOpen class="mt-0.5 size-4 flex-none text-muted-foreground" aria-hidden="true" />
           <div class="min-w-0 flex-1">
             <div class="flex items-baseline gap-2">
               <span class="truncate text-[13px] font-semibold leading-5">{{ row.meta?.name ?? row.path }}</span>
-              <span
-                v-if="row.running"
-                class="flex-none rounded-sm bg-primary/15 px-1 text-[10px] leading-4 text-primary"
-              >
+              <Badge v-if="row.running" class="flex-none bg-primary/15 px-1 text-[10px] leading-4 text-primary">
                 运行中
-              </span>
+              </Badge>
             </div>
             <p
               v-if="row.meta?.description !== null && row.meta?.description !== undefined && row.meta.description !== ''"
@@ -180,59 +190,70 @@ onMounted(() => {
             </p>
           </div>
           <div class="flex flex-none items-center gap-1.5">
-            <button
-              data-testid="launcher-launch"
-              class="inline-flex h-7 items-center gap-1 rounded-sm bg-primary px-3 text-[11px] font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
-              :disabled="busy || row.meta === null || row.launching || row.running"
-              :title="row.running ? '已在运行（聚焦其窗口）' : '启动项目配套并打开'"
-              @click="start(row)"
-            >
-              <LoaderCircle v-if="row.launching" class="size-3 animate-spin motion-reduce:animate-none" />
-              <Play v-else class="size-3" />
-              {{ row.running ? '运行中' : row.launching ? '启动中…' : '启动' }}
-            </button>
-            <button
-              v-if="row.meta !== null"
-              class="icon-btn"
-              :aria-label="`编辑 ${row.meta.name}`"
-              :title="`编辑 ${row.meta.name}`"
-              :disabled="busy"
-              @click="openEdit(row)"
-            >
-              <Pencil class="size-3" />
-            </button>
-            <button
-              class="icon-btn"
-              :aria-label="`移除 ${titleOf(row)}`"
-              :title="`移除出列表（不删除目录与数据）`"
-              :disabled="busy"
-              @click="openRemove(row)"
-            >
-              <Trash2 class="size-3" />
-            </button>
+            <!-- 触发器包 span：按钮 disabled（pointer-events-none）时悬停提示仍可显示 -->
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <span class="inline-flex">
+                  <Button
+                    data-testid="launcher-launch"
+                    size="sm"
+                    class="h-7 gap-1 px-3 text-[11px]"
+                    :disabled="busy || row.meta === null || row.launching || row.running"
+                    @click="start(row)"
+                  >
+                    <LoaderCircle v-if="row.launching" class="size-3 animate-spin motion-reduce:animate-none" />
+                    <Play v-else class="size-3" />
+                    {{ row.running ? '运行中' : row.launching ? '启动中…' : '启动' }}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{{ row.running ? '已在运行（聚焦其窗口）' : '启动项目配套并打开' }}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <Button
+                  v-if="row.meta !== null"
+                  variant="ghost"
+                  class="size-7 rounded-md text-muted-foreground [&_svg]:size-3"
+                  :aria-label="`编辑 ${row.meta.name}`"
+                  :disabled="busy"
+                  @click="openEdit(row)"
+                >
+                  <Pencil />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>编辑 {{ row.meta?.name }}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <Button
+                  variant="ghost"
+                  class="size-7 rounded-md text-muted-foreground [&_svg]:size-3"
+                  :aria-label="`移除 ${titleOf(row)}`"
+                  :disabled="busy"
+                  @click="openRemove(row)"
+                >
+                  <Trash2 />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>移除出列表（不删除目录与数据）</TooltipContent>
+            </Tooltip>
           </div>
         </li>
       </ul>
 
       <div v-if="hasRows" class="mt-4">
-        <button
-          class="inline-flex h-7 items-center gap-1 rounded-sm border border-border px-3 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 gap-1 px-3 text-[11px] text-muted-foreground"
           :disabled="busy"
           @click="openAdd"
         >
           <FolderOpen class="size-3.5" />
           添加已有项目目录
-        </button>
+        </Button>
       </div>
     </Scroll>
   </div>
 </template>
-
-<style scoped>
-/* Tailwind v4：SFC 内联样式表是隔离编译单元，@apply 需 @reference 主入口才能解析工具类 */
-@reference '../assets/main.css';
-
-.icon-btn {
-  @apply inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground;
-}
-</style>

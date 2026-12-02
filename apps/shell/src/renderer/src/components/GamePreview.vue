@@ -12,6 +12,8 @@ import { Play, Square, TriangleAlert } from 'lucide-vue-next'
 import { useStageFollow } from '@/stage/useStageFollow'
 import { ShellError } from '@/lib/shell'
 import { useWorkspace } from '@/composables/useWorkspace'
+import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ShellEvent } from '../../../shared/ipc'
 
 type Phase = 'idle' | 'launching' | 'embedded' | 'floating' | 'error'
@@ -88,29 +90,31 @@ onBeforeUnmount(() => {
     <!-- 头部：标题居左，Play / Stop 互斥 toggle 居右 -->
     <div class="flex flex-none items-center justify-between p-3">
       <span class="text-[11px] font-medium text-muted-foreground">实机预览</span>
-      <button
-        v-if="phase === 'idle' || phase === 'error'"
-        data-testid="preview-play"
-        class="inline-flex size-7 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
-        :disabled="!canPlay"
-        title="开始运行"
-        @click="play"
-      >
-        <Play class="size-3.5" />
-      </button>
-      <button
-        v-else
-        data-testid="preview-stop"
-        class="inline-flex size-7 items-center justify-center rounded-sm border border-destructive/50 text-destructive transition-colors hover:bg-destructive/10"
-        title="停止"
-        @click="stop"
-      >
-        <Square class="size-3" />
-      </button>
+      <Tooltip v-if="phase === 'idle' || phase === 'error'">
+        <TooltipTrigger as-child>
+          <Button data-testid="preview-play" class="size-7 rounded-md p-0 [&_svg]:size-3.5" :disabled="!canPlay" @click="play">
+            <Play />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>开始运行</TooltipContent>
+      </Tooltip>
+      <Tooltip v-else>
+        <TooltipTrigger as-child>
+          <Button
+            data-testid="preview-stop"
+            variant="outline"
+            class="size-7 rounded-md border-destructive/50 p-0 text-destructive hover:bg-destructive/10 hover:text-destructive [&_svg]:size-3"
+            @click="stop"
+          >
+            <Square />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>停止</TooltipContent>
+      </Tooltip>
     </div>
 
     <!-- 实机 stage：被收编窗口的宿主矩形（唯一跟随入口 = useStageFollow 本元素帧采样） -->
-    <div class="mx-3 mb-3 min-h-0 flex-1 overflow-hidden rounded-sm bg-black">
+    <div class="mx-3 mb-3 min-h-0 flex-1 overflow-hidden rounded-md bg-black">
       <div v-if="!showStage" ref="el" class="flex h-full items-center justify-center p-6">
         <p class="text-center text-xs text-muted-foreground">
           <template v-if="phase === 'error'">

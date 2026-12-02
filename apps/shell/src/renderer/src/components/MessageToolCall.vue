@@ -51,10 +51,15 @@ const resultText = computed(() => {
 
 <template>
   <div data-testid="tool-card" class="w-full">
+    <!-- 可点头行：无参数（空串或 {}）不可点也无按钮语义；aria 属性随之收敛 -->
     <div
-      class="flex items-center gap-1.5"
+      class="flex items-center gap-1.5 rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
       :class="hasArgs ? 'cursor-pointer select-none' : ''"
+      :role="hasArgs ? 'button' : undefined"
+      :tabindex="hasArgs ? 0 : undefined"
+      :aria-expanded="hasArgs ? argsOpen : undefined"
       @click="toggleArgs"
+      @keydown.enter.prevent="toggleArgs"
     >
       <LoaderCircle
         v-if="running"

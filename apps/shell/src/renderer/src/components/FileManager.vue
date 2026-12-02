@@ -13,6 +13,10 @@ import { useStageFollow } from '@/stage/useStageFollow'
 import { ShellError } from '@/lib/shell'
 import { countFiles, loadProjectTree, type FileNode } from '@/composables/useFileManager'
 import { Scroll } from '@/components/anfo'
+import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import FileTreeItem from '@/components/file-manager/FileTreeItem.vue'
 import type { EmbedResult, Envelope, ShellEvent } from '../../../shared/ipc'
 
@@ -149,38 +153,50 @@ onBeforeUnmount(() => {
     <div class="flex flex-none items-center justify-between p-3">
       <span class="text-[11px] font-medium text-muted-foreground">文件 · {{ fileCount }}</span>
       <div class="flex items-center gap-1">
-        <button
-          data-testid="tree-refresh"
-          class="inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-          :disabled="treeLoading"
-          title="刷新文件树"
-          @click="reloadTree"
-        >
-          <RefreshCw class="size-3" :class="treeLoading ? 'animate-spin motion-reduce:animate-none' : ''" />
-        </button>
-        <button
-          v-if="phase === 'idle' || phase === 'error'"
-          data-testid="preview-play"
-          class="inline-flex size-7 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-colors hover:bg-primary/90"
-          title="运行整项目（实机）"
-          @click="playProject"
-        >
-          <Play class="size-3.5" />
-        </button>
-        <button
-          v-else
-          data-testid="preview-stop"
-          class="inline-flex size-7 items-center justify-center rounded-sm border border-destructive/50 text-destructive transition-colors hover:bg-destructive/10"
-          title="停止"
-          @click="stop"
-        >
-          <Square class="size-3" />
-        </button>
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              data-testid="tree-refresh"
+              variant="ghost"
+              class="size-7 rounded-md text-muted-foreground hover:bg-accent/50 hover:text-foreground [&_svg]:size-3"
+              :disabled="treeLoading"
+              @click="reloadTree"
+            >
+              <RefreshCw :class="treeLoading ? 'animate-spin motion-reduce:animate-none' : ''" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>刷新文件树</TooltipContent>
+        </Tooltip>
+        <Tooltip v-if="phase === 'idle' || phase === 'error'">
+          <TooltipTrigger as-child>
+            <Button
+              data-testid="preview-play"
+              class="size-7 rounded-md p-0 [&_svg]:size-3.5"
+              @click="playProject"
+            >
+              <Play />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>运行整项目（实机）</TooltipContent>
+        </Tooltip>
+        <Tooltip v-else>
+          <TooltipTrigger as-child>
+            <Button
+              data-testid="preview-stop"
+              variant="outline"
+              class="size-7 rounded-md border-destructive/50 p-0 text-destructive hover:bg-destructive/10 hover:text-destructive [&_svg]:size-3"
+              @click="stop"
+            >
+              <Square />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>停止</TooltipContent>
+        </Tooltip>
       </div>
     </div>
 
     <!-- 播放态：树列隐藏，400px 全宽让给收编 stage -->
-    <div v-if="showStage" class="mx-3 mb-3 min-h-0 flex-1 overflow-hidden rounded-sm bg-black">
+    <div v-if="showStage" class="mx-3 mb-3 min-h-0 flex-1 overflow-hidden rounded-md bg-black">
       <div ref="el" class="relative h-full">
         <!-- 启动/降级覆盖层（pointer-events 关闭，不挡收编窗口输入） -->
         <div
@@ -202,9 +218,20 @@ onBeforeUnmount(() => {
     <div v-else class="flex min-h-0 flex-1">
       <!-- 左树列：装载失败结构化展示（code: message），不吞 -->
       <div class="flex min-h-0 w-56 flex-none flex-col">
-        <div v-if="loadError !== null" class="px-3 py-8 text-[11px] leading-relaxed text-destructive">
-          <TriangleAlert class="mr-1 inline size-3 align-[-2px]" />
-          {{ loadError }}
+        <div v-if="loadError !== null" class="px-3 py-4">
+          <Alert variant="destructive" class="rounded-md px-2 py-1 text-[11px] leading-relaxed">
+            <span>
+              <TriangleAlert class="mr-1 inline size-3 align-[-2px]" />
+              {{ loadError }}
+            </span>
+          </Alert>
+        </div>
+        <!-- 装载骨架（图标位 + 行文本，树行密度）：仅首载（无数据）展示，重载保留旧树防闪烁 -->
+        <div v-else-if="treeLoading && tree.length === 0" class="flex flex-col gap-2 px-3 py-3" aria-busy="true">
+          <div v-for="i in 7" :key="i" class="flex items-center gap-2" :style="{ paddingLeft: `${(i % 4) * 10}px` }">
+            <Skeleton class="size-3.5 shrink-0 rounded-md" />
+            <Skeleton :class="i % 3 === 0 ? 'h-3.5 w-3/5' : 'h-3.5 w-2/5'" />
+          </div>
         </div>
         <div v-else-if="tree.length === 0" class="flex-1 px-3 py-8 text-[11px] leading-relaxed text-muted-foreground">
           项目暂无文件
@@ -235,14 +262,10 @@ onBeforeUnmount(() => {
             {{ selectedFile.path }}
           </div>
           <div v-if="selectedScene !== null" class="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-            <button
-              data-testid="scene-play"
-              class="inline-flex items-center gap-1.5 rounded-sm bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90"
-              @click="playScene"
-            >
+            <Button data-testid="scene-play" size="sm" class="gap-1.5 px-3 text-xs" @click="playScene">
               <Play class="size-3" />
               运行该场景
-            </button>
+            </Button>
             <p class="text-center text-[11px] leading-4 text-muted-foreground">实机运行该场景（可交互），不是静态快照</p>
           </div>
           <div v-else class="flex flex-1 items-center justify-center p-6">

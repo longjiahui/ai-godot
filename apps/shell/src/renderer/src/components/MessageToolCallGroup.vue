@@ -11,6 +11,7 @@ import { computed, ref } from 'vue'
 import { ChevronDown, ChevronRight, CircleCheck, TriangleAlert } from 'lucide-vue-next'
 import { useAuiState } from '@assistant-ui/vue'
 import MessageToolCall, { type ToolCallPartView } from '@/components/MessageToolCall.vue'
+import { Button } from '@/components/ui/button'
 
 const message = useAuiState((s) => s.message)
 const currentPart = useAuiState((s) => s.part)
@@ -57,16 +58,17 @@ const shown = computed<ToolCallPartView[]>(() => {
 <template>
   <div v-if="isHead && tools.length > 0" class="flex w-full flex-col gap-1.5">
     <template v-if="!running">
-      <button
-        class="inline-flex items-center gap-1.5 self-start rounded-sm py-0.5 text-[11px] text-muted-foreground transition-colors select-none hover:text-foreground"
+      <Button
+        variant="ghost"
+        class="h-auto self-start gap-1.5 rounded-md px-0 py-0.5 text-[11px] text-muted-foreground select-none hover:bg-transparent hover:text-foreground [&_svg]:size-3"
         @click="expanded = !expanded"
       >
-        <CircleCheck v-if="!hasError" class="size-3 flex-none text-chart-2" aria-hidden="true" />
-        <TriangleAlert v-else class="size-3 flex-none text-destructive" aria-hidden="true" />
+        <CircleCheck v-if="!hasError" class="flex-none text-chart-2" aria-hidden="true" />
+        <TriangleAlert v-else class="flex-none text-destructive" aria-hidden="true" />
         <span>工具调用 × {{ tools.length }}</span>
-        <ChevronDown v-if="expanded" class="size-3" aria-hidden="true" />
-        <ChevronRight v-else class="size-3" aria-hidden="true" />
-      </button>
+        <ChevronDown v-if="expanded" aria-hidden="true" />
+        <ChevronRight v-else aria-hidden="true" />
+      </Button>
     </template>
     <MessageToolCall v-for="t in shown" :key="t.toolCallId" :part="t" />
   </div>

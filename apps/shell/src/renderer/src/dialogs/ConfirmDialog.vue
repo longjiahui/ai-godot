@@ -1,12 +1,15 @@
 <script setup lang="ts">
 // 原型用确认对话框：演示 typed resolve + reject 流（SKILL.md Pattern 2/3）。
-// overlay 点击空白处 = reject('dismiss')；纯前端样式交互，无任何真实副作用。
+// 面板基座 = ui/dialog（reka 承担焦点陷阱/滚动锁/Escape/遮罩关闭，统一映射 reject('dismiss')；
+// X 关闭钮经 hide-close 隐藏——交互面保持「取消/确认/Escape/遮罩」）。
+import { ref } from 'vue'
 import {
   useDialogContext,
   createDialogExpose,
   type DialogExposed
 } from '@anfo/vite-dialogs-plugin/runtime'
-import { onBeforeUnmount, onMounted } from 'vue'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 
 defineProps<{
   title?: string
@@ -18,45 +21,40 @@ defineProps<{
 
 const { resolve, reject } = useDialogContext<boolean>()
 
-function onKeyDown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') reject('dismiss')
+// 挂载即开；reka Dialog 的 Esc / 遮罩点击 → update:open(false) → reject
+const open = ref(true)
+function onOpenChange(next: boolean): void {
+  if (!next) reject('dismiss')
 }
-
-onMounted(() => window.addEventListener('keydown', onKeyDown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
 
 defineExpose<DialogExposed<boolean>>(createDialogExpose<boolean>())
 </script>
 
 <template>
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-    @click.self="reject('dismiss')"
-  >
-    <div class="w-full max-w-sm rounded-md border border-border bg-card p-5 shadow-2xl">
-      <h2 class="text-sm font-semibold tracking-wider text-card-foreground">
+  <Dialog :open="open" @update:open="onOpenChange">
+    <DialogContent hide-close class="w-full max-w-sm gap-0 p-5">
+      <DialogTitle class="text-sm font-semibold tracking-wider text-card-foreground">
         {{ title ?? '确认' }}
-      </h2>
-      <p class="mt-3 text-xs leading-relaxed text-muted-foreground">{{ message }}</p>
+      </DialogTitle>
+      <DialogDescription class="mt-3 text-xs leading-relaxed text-muted-foreground">
+        {{ message }}
+      </DialogDescription>
       <div class="mt-5 flex justify-end gap-2">
-        <button
-          class="inline-flex h-8 min-w-20 items-center justify-center rounded-sm border border-border px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+        <Button
+          variant="outline"
+          class="h-8 min-w-20 px-3 text-xs text-muted-foreground"
           @click="resolve(false)"
         >
           {{ cancelLabel ?? '取消' }}
-        </button>
-        <button
-          class="inline-flex h-8 min-w-20 items-center justify-center rounded-sm px-3 text-xs font-medium transition-colors"
-          :class="
-            danger
-              ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90'
-              : 'bg-primary text-primary-foreground hover:bg-primary/90'
-          "
+        </Button>
+        <Button
+          :variant="danger ? 'destructive' : 'default'"
+          class="h-8 min-w-20 px-3 text-xs"
           @click="resolve(true)"
         >
           {{ confirmLabel ?? '确认' }}
-        </button>
+        </Button>
       </div>
-    </div>
-  </div>
+    </DialogContent>
+  </Dialog>
 </template>

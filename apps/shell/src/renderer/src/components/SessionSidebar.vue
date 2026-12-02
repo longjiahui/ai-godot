@@ -2,13 +2,15 @@
 /**
  * 会话侧栏（workspace 左列，纯会话列表）：项目由窗口绑定（无选择器）。
  * header = 「会话 · N」+ 新建（draft 占位，单占位语义）；行 = 运行指示 + 标题 + hover 归档；
- * footer = 设置（连接/MCP/技能）+ 主题切换（持久化）。run 进行中可自由切换会话（事件按 threadId 分流不串台，
- * 切回在途会话以附加模式续流）；仅归档/删除运行中会话被拒。
+ * footer = 设置入口（常规/连接/MCP/技能，主题切换在常规页）。run 进行中可自由切换会话
+ * （事件按 threadId 分流不串台，切回在途会话以附加模式续流）；仅归档/删除运行中会话被拒。
  */
-import { Archive, LoaderCircle, MessageSquarePlus, Moon, Settings, Sun } from 'lucide-vue-next'
+import { Archive, LoaderCircle, MessageSquarePlus, Settings } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
 import { Scroll } from '@/components/anfo'
-import { useTheme } from '@/composables/useTheme'
+import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ShellError } from '@/lib/shell'
 import { useWorkspace } from '@/composables/useWorkspace'
 
@@ -22,13 +24,12 @@ const {
   loadingSessions,
   lastError
 } = useWorkspace()
-const { isDark, toggleTheme } = useTheme()
 
 function openNewSession(): void {
   createDraftSession()
 }
 
-/** 统一设置对话框（连接 / MCP / 技能；对话框自管装载/保存/重载全链） */
+/** 统一设置对话框（常规 / 连接 / MCP / 技能；对话框自管装载/保存/重载全链） */
 function openSettings(): void {
   void dialogs.SettingDialog()
 }
@@ -53,26 +54,26 @@ async function openArchive(id: string, title: string): Promise<void> {
   <aside class="flex min-h-0 min-w-0 flex-1 flex-col">
     <div class="flex flex-none items-center justify-between px-3 pb-1 pt-3">
       <span class="text-[11px] font-medium text-muted-foreground">会话 · {{ sessions.length }}</span>
-      <button
+      <Button
         data-testid="session-new"
-        class="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-        title="新建会话"
+        variant="ghost"
+        class="h-6 gap-1 rounded-md px-2 text-[11px] text-muted-foreground"
         @click="openNewSession"
       >
         <MessageSquarePlus class="size-3.5" />
         新建
-      </button>
+      </Button>
     </div>
 
     <!-- 结构化错误横幅（信封 c 分流语义；下一次成功操作清空） -->
-    <p
+    <Alert
       v-if="lastError !== null"
       data-testid="sidebar-error"
-      class="mx-3 mb-1 flex-none rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1 text-[10px] leading-4 text-destructive"
-      :title="lastError.code"
+      variant="destructive"
+      class="mx-3 mb-1 flex-none rounded-md px-2 py-1 text-[10px] leading-4"
     >
       {{ lastError.code }}：{{ lastError.message }}
-    </p>
+    </Alert>
 
     <Scroll v-if="sessions.length > 0" class="min-h-0 flex-1" viewport-class="pb-1">
       <ul>
@@ -116,14 +117,19 @@ async function openArchive(id: string, title: string): Promise<void> {
           <div
             class="absolute right-1.5 flex gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100"
           >
-            <button
-              class="icon-btn"
-              :aria-label="`归档 ${session.title}`"
-              :title="`归档 ${session.title}`"
-              @click.stop="openArchive(session.id, session.title)"
-            >
-              <Archive class="size-3" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <Button
+                  variant="ghost"
+                  class="size-6 rounded-md text-muted-foreground hover:bg-background hover:text-foreground [&_svg]:size-3"
+                  :aria-label="`归档 ${session.title}`"
+                  @click.stop="openArchive(session.id, session.title)"
+                >
+                  <Archive />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>归档 {{ session.title }}</TooltipContent>
+            </Tooltip>
           </div>
         </div>
       </li>
@@ -137,31 +143,20 @@ async function openArchive(id: string, title: string): Promise<void> {
 
     <!-- 侧栏底部：设置（连接/MCP/技能）+ 主题切换居右（padding 自撑，不定义固定高）；主题选择持久化 localStorage -->
     <div class="flex flex-none items-center justify-end gap-1 p-3">
-      <button
-        class="inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-        title="设置（连接 / MCP / 技能）"
-        @click="openSettings"
-      >
-        <Settings class="size-3.5" />
-        设置
-      </button>
-      <button
-        class="inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-        @click="toggleTheme"
-      >
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <Button variant="ghost" class="h-6 gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground" @click="openSettings">
+            <Settings class="size-3.5" />
+            设置
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>设置（连接 / MCP / 技能）</TooltipContent>
+      </Tooltip>
+      <Button variant="ghost" class="h-6 gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground" @click="toggleTheme">
         <Sun v-if="isDark" class="size-3.5" />
         <Moon v-else class="size-3.5" />
         {{ isDark ? '暗色' : '亮色' }}
-      </button>
+      </Button>
     </div>
   </aside>
 </template>
-
-<style scoped>
-/* Tailwind v4：SFC 内联样式表是隔离编译单元，@apply 需 @reference 主入口才能解析工具类 */
-@reference '../assets/main.css';
-
-.icon-btn {
-  @apply inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-background hover:text-foreground;
-}
-</style>

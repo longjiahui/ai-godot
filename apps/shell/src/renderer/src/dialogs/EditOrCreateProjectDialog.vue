@@ -27,7 +27,9 @@ export type ProjectDialogProps = {
 // - 目录选择走 Electron 主进程 showOpenDialog（openDirectory+createDirectory），必须显式选择
 // - 登记模式：目录预检（project.godot / godot-ai 插件探测）；缺插件需用户显式确认注入（零侵入为默认）
 // - 创建链可达数分钟（import + 冒烟）：pending 态禁交互，错误按码内联展示
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+// - 面板基座 = ui/dialog：Esc/遮罩关闭由 reka 承担（submitting 期在 onOpenChange 拦截），
+//   X 关闭钮 hide-close 隐藏——交互面保持「取消/提交/Escape/遮罩」
+import { computed, ref } from 'vue'
 import { FolderOpen, LoaderCircle } from 'lucide-vue-next'
 import {
   useDialogContext,
@@ -35,6 +37,12 @@ import {
   type DialogExposed
 } from '@anfo/vite-dialogs-plugin/runtime'
 import { callShell, ShellError } from '@/lib/shell'
+import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 
 const props = defineProps<ProjectDialogProps>()
 
@@ -52,6 +60,12 @@ const mode = ref<CreateMode>('empty')
 const name = ref(props.project?.name ?? '')
 const description = ref(props.project?.description ?? '')
 const dir = ref('')
+
+// 挂载即开；reka Esc / 遮罩点击 → update:open(false)；submitting（创建链可达数分钟）期拦截关闭
+const open = ref(true)
+function onOpenChange(next: boolean): void {
+  if (!next && !submitting.value) reject('dismiss')
+}
 
 /* 创建目录记忆（仅创建链路；编辑模式路径不可改）：上次创建路径的父目录存 localStorage，
    下次创建的选框从这起步；首次（无记忆）由 main 侧回落到用户文档目录。 */
@@ -213,94 +227,89 @@ async function submit(): Promise<void> {
   submitting.value = false
 }
 
-function onKeyDown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && !submitting.value) reject('dismiss')
-}
-
-onMounted(() => window.addEventListener('keydown', onKeyDown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
-
 defineExpose<DialogExposed<ProjectDialogResult>>(createDialogExpose<ProjectDialogResult>())
 </script>
 
 <template>
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-    @click.self="!submitting && reject('dismiss')"
-  >
-    <div class="w-full max-w-md rounded-md border border-border bg-card p-5 shadow-2xl">
-      <h2 class="text-sm font-semibold tracking-wider text-card-foreground">
+  <Dialog :open="open" @update:open="onOpenChange">
+    <DialogContent hide-close class="w-full max-w-md gap-0 p-5">
+      <DialogTitle class="text-sm font-semibold tracking-wider text-card-foreground">
         {{ isEdit ? '编辑项目' : '新建项目' }}
-      </h2>
+      </DialogTitle>
 
       <!-- 模式 segmented（仅新建） -->
-      <div v-if="!isEdit" class="mt-3 flex gap-0.5 rounded-sm border border-border p-0.5">
-        <button
+      <div v-if="!isEdit" class="mt-3 flex gap-0.5 rounded-md border border-border p-0.5">
+        <Button
           v-for="m in MODE_LABELS"
           :key="m.id"
-          class="flex-1 rounded-sm px-2 py-1.5 text-[11px] transition-colors"
+          variant="ghost"
+          class="h-auto flex-1 rounded-md gap-1 px-2 py-1.5 text-[11px]"
           :class="mode === m.id ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent/50'"
           :disabled="submitting"
           @click="onModeChange(m.id)"
         >
           {{ m.label }}
-        </button>
+        </Button>
       </div>
 
       <div class="mt-4 flex flex-col gap-3">
-        <label class="flex flex-col gap-1">
-          <span class="text-[11px] text-muted-foreground">名称</span>
-          <input
+        <div class="flex flex-col gap-1">
+          <Label for="project-name" class="text-[11px] font-normal text-muted-foreground">名称</Label>
+          <Input
+            id="project-name"
             v-model="name"
-            class="h-8 rounded-sm border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring"
+            class="h-8 rounded-md px-2 text-xs"
             placeholder="项目显示名"
             :disabled="submitting"
             @input="onNameInput"
           />
-        </label>
+        </div>
 
-        <label class="flex flex-col gap-1">
-          <span class="text-[11px] text-muted-foreground">描述（可选）</span>
-          <input
+        <div class="flex flex-col gap-1">
+          <Label for="project-description" class="text-[11px] font-normal text-muted-foreground">描述（可选）</Label>
+          <Input
+            id="project-description"
             v-model="description"
-            class="h-8 rounded-sm border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring"
+            class="h-8 rounded-md px-2 text-xs"
             placeholder="一句话描述"
             :disabled="submitting"
           />
-        </label>
+        </div>
 
         <!-- 目录：创建模式必选（显式选择）；编辑模式只读展示（path 恒不可改） -->
-        <label v-if="!isEdit" class="flex flex-col gap-1">
-          <span class="text-[11px] text-muted-foreground">
+        <div v-if="!isEdit" class="flex flex-col gap-1">
+          <Label for="project-dir" class="text-[11px] font-normal text-muted-foreground">
             {{ mode === 'register' ? '已有项目目录' : '目标目录（可新建空文件夹）' }}
-          </span>
+          </Label>
           <div class="flex gap-1.5">
-            <input
+            <Input
+              id="project-dir"
               v-model="dir"
-              class="h-8 min-w-0 flex-1 rounded-sm border border-border bg-background px-2 font-mono text-[11px] text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring"
+              class="h-8 min-w-0 flex-1 rounded-md px-2 font-mono text-[11px]"
               placeholder="D:\\workspace\\my-game"
               :disabled="submitting"
               @change="mode === 'register' ? runPrecheck() : undefined"
             />
-            <button
-              class="inline-flex h-8 flex-none items-center gap-1 rounded-sm border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            <Button
+              variant="outline"
+              class="h-8 flex-none gap-1 px-2 text-[11px] text-muted-foreground"
               :disabled="submitting || picking"
               @click="pickDir"
             >
               <FolderOpen class="size-3.5" />
               选择…
-            </button>
+            </Button>
           </div>
-        </label>
+        </div>
         <div v-else class="flex flex-col gap-1">
           <span class="text-[11px] text-muted-foreground">路径（不可修改）</span>
-          <p class="path-tail rounded-sm border border-border bg-background px-2 py-1.5 font-mono text-[11px] text-muted-foreground">
+          <p class="path-tail rounded-md border border-border bg-background px-2 py-1.5 font-mono text-[11px] text-muted-foreground">
             {{ props.project?.path }}
           </p>
         </div>
 
         <!-- 登记预检与注入确认（零侵入为默认；缺插件需显式勾选） -->
-        <div v-if="!isEdit && mode === 'register' && dir.trim() !== ''" class="rounded-sm border border-border/70 bg-muted/30 px-2 py-2">
+        <div v-if="!isEdit && mode === 'register' && dir.trim() !== ''" class="rounded-md border border-border/70 bg-muted/30 px-2 py-2">
           <p v-if="prechecking" class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <LoaderCircle class="size-3 animate-spin motion-reduce:animate-none" />
             预检目录…
@@ -318,45 +327,50 @@ defineExpose<DialogExposed<ProjectDialogResult>>(createDialogExpose<ProjectDialo
                   : '未检测到 godot-ai 插件（不安装则 editor_* 工具不可用，试玩/测试不受影响，也不支持多项目并行）。'
               }}
             </p>
-            <label
+            <div
               v-if="!precheck.hasPlugin || !precheck.hasPortPatch"
-              class="mt-1.5 flex cursor-pointer items-start gap-1.5 text-[11px] leading-4 text-foreground"
+              class="mt-1.5 flex items-start gap-1.5"
             >
-              <input v-model="injectPlugin" type="checkbox" class="mt-0.5 size-3 accent-primary" :disabled="submitting" />
-              <span>
+              <Checkbox id="project-inject" v-model="injectPlugin" :disabled="submitting" class="mt-0.5" />
+              <Label
+                for="project-inject"
+                class="cursor-pointer text-[11px] leading-4 text-foreground"
+              >
                 安装/修复 godot-ai 配套（
                 {{ precheck.hasPlugin ? '补写端口补丁一个文件' : '复制插件到 addons/ + 补写 project.godot 插件启用行与端口补丁，并执行一次 headless import' }}
                 ）
-              </span>
-            </label>
+              </Label>
+            </div>
           </template>
         </div>
 
-        <p
+        <Alert
           v-if="submitError !== null"
-          class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] leading-4 text-destructive"
+          variant="destructive"
+          class="rounded-md px-2 py-1 text-[11px] leading-4"
         >
           {{ submitError }}
-        </p>
+        </Alert>
       </div>
 
       <div class="mt-5 flex justify-end gap-2">
-        <button
-          class="inline-flex h-8 min-w-20 items-center justify-center rounded-sm border border-border px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+        <Button
+          variant="outline"
+          class="h-8 min-w-20 px-3 text-xs text-muted-foreground"
           :disabled="submitting"
           @click="reject('dismiss')"
         >
           取消
-        </button>
-        <button
-          class="inline-flex h-8 min-w-20 items-center justify-center gap-1.5 rounded-sm px-3 text-xs font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
+        </Button>
+        <Button
+          class="h-8 min-w-20 gap-1.5 px-3 text-xs"
           :disabled="!valid || submitting"
           @click="submit"
         >
           <LoaderCircle v-if="submitting" class="size-3.5 animate-spin motion-reduce:animate-none" />
           {{ submitting ? '提交中…' : isEdit ? '保存' : mode === 'template' ? '从模板创建' : mode === 'register' ? '登记' : '创建' }}
-        </button>
+        </Button>
       </div>
-    </div>
-  </div>
+    </DialogContent>
+  </Dialog>
 </template>

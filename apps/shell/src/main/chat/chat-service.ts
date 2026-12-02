@@ -127,8 +127,11 @@ function buildEchoTool(): AgentTool {
   })
 }
 
-/** mock 模式合成流的节奏常量（总时长有界，杜绝永久 running）。 */
-const MOCK_TICK_MS = 24
+/** mock 模式合成流的节奏常量（总时长有界，杜绝永久 running）。
+ *  250ms/tick = 冒烟可观测量级：工具卡等瞬态 UI 的 DOM 存续窗口 ≈ 一个 tick，
+ *  必须大于 CDP 轮询周期（150ms）才能被活体断言命中（24ms 时窗口低于轮询分辨率，
+ *  断言结构上不可能通过）。 */
+const MOCK_TICK_MS = 250
 
 /** agent 模式当前会话状态：元数据 + gateway session id（记账归属）+ 最近快照消息缓存。 */
 interface ThreadState {

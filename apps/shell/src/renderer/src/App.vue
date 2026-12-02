@@ -9,6 +9,7 @@ import FileManager from '@/components/FileManager.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
 import StageMessages from '@/components/StageMessages.vue'
 import StagePromptInput from '@/components/StagePromptInput.vue'
+import { Badge } from '@/components/ui/badge'
 import { useWorkspace } from '@/composables/useWorkspace'
 import { useStageChat } from '@/composables/useStageChat'
 import { callShell } from '@/lib/shell'
@@ -26,12 +27,14 @@ const companion = ref<{ gateway: 'starting' | 'ready' | 'error'; editor: 'starti
   detail: null
 })
 let unsubStatus: (() => void) | null = null
-const companionText = computed(() => {
-  const parts: string[] = [`gateway ${companion.value.gateway}`, `editor ${companion.value.editor}`]
-  if (companion.value.detail !== null) parts.push(companion.value.detail)
-  return parts.join(' · ')
-})
 const companionOk = computed(() => companion.value.gateway === 'ready' && companion.value.editor === 'ready')
+
+/** 配套分量徽标配色：ready = 绿调（chart-2）、starting = 次级、error = 红调（destructive 淡底）。 */
+function companionBadgeClass(s: 'starting' | 'ready' | 'error'): string {
+  if (s === 'ready') return 'border-transparent bg-chart-2/15 text-chart-2'
+  if (s === 'error') return 'border-transparent bg-destructive/15 text-destructive'
+  return 'border-transparent bg-secondary text-secondary-foreground'
+}
 
 onMounted(() => {
   unsubStatus = window.shell.onCompanionStatus((status) => {
@@ -67,15 +70,21 @@ onBeforeUnmount(() => {
 
       <!-- 舞台整体 = 一整块背景（dark #0B0F14 / light #f5f7fa，随令牌） -->
       <main class="flex min-w-0 flex-1 flex-col bg-background">
-        <!-- 配套状态条（gateway/editor 就绪态；失败显 detail） -->
+        <!-- 配套状态条（gateway/editor 分量徽标；失败显 detail） -->
         <div
-          class="flex flex-none items-center gap-1.5 px-6 pt-3 text-[11px]"
-          :class="companionOk ? 'text-muted-foreground' : 'text-chart-3'"
+          class="flex flex-none flex-wrap items-center gap-1.5 px-6 pt-3 text-[11px] text-muted-foreground"
           data-testid="companion-status"
         >
           <LoaderCircle v-if="!companionOk && companion.detail === null" class="size-3 animate-spin motion-reduce:animate-none" />
           <CircleDot v-else class="size-3" aria-hidden="true" />
-          <span>项目配套：{{ companionText }}</span>
+          <span>项目配套</span>
+          <Badge :class="companionBadgeClass(companion.gateway)" class="px-1.5 font-mono text-[10px] leading-4">
+            gateway {{ companion.gateway }}
+          </Badge>
+          <Badge :class="companionBadgeClass(companion.editor)" class="px-1.5 font-mono text-[10px] leading-4">
+            editor {{ companion.editor }}
+          </Badge>
+          <span v-if="companion.detail !== null" class="text-chart-3">{{ companion.detail }}</span>
         </div>
 
         <template v-if="selectedSession">

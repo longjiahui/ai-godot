@@ -10,12 +10,14 @@ import { onMounted, ref } from 'vue'
 import { LoaderCircle, Plus, RotateCw, Trash2 } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
 import { callShell, ShellError } from '@/lib/shell'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { McpConfigLayer, McpServerEntryDto, McpServerView } from '../../../../shared/ipc'
 
 type TransportType = 'stdio' | 'sse' | 'streamableHttp'
@@ -280,15 +282,20 @@ onMounted(() => {
   <div class="flex min-h-0 flex-1 flex-col gap-3 text-sm">
     <div class="flex flex-none items-center justify-between">
       <h3 class="text-sm font-medium text-muted-foreground">MCP 服务器（项目 / 全局两层，同名项目覆盖）</h3>
-      <Button variant="ghost" size="sm" :disabled="reloading" title="重建 agent 使配置文件手工改动生效" @click="reloadAgent">
-        <RotateCw class="size-3.5" :class="reloading ? 'animate-spin motion-reduce:animate-none' : ''" />
-        重载配置
-      </Button>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="sm" :disabled="reloading" @click="reloadAgent">
+            <RotateCw class="size-3.5" :class="reloading ? 'animate-spin motion-reduce:animate-none' : ''" />
+            重载配置
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>重建 agent 使配置文件手工改动生效</TooltipContent>
+      </Tooltip>
     </div>
 
-    <p v-if="loadError !== null" class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+    <Alert v-if="loadError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
       {{ loadError }}
-    </p>
+    </Alert>
 
     <!-- 有效面（合并配置 × 连接状态） -->
     <section class="flex flex-col">
@@ -333,15 +340,16 @@ onMounted(() => {
       </div>
 
       <div class="mt-1 flex gap-0.5 rounded-md border p-0.5">
-        <button
+        <Button
           v-for="l in (['project', 'global'] as const)"
           :key="l"
-          class="flex-1 rounded-sm px-2 py-1 text-xs transition-colors"
+          variant="ghost"
+          class="h-auto flex-1 rounded-md px-2 py-1 text-xs"
           :class="layer === l ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent/50'"
           @click="onLayerChange(l)"
         >
           {{ l === 'project' ? '本项目（.anfogame/mcp.json）' : '全局（~/.anfogame/mcp.json）' }}
-        </button>
+        </Button>
       </div>
 
       <p v-if="entriesLoading" class="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -433,9 +441,9 @@ onMounted(() => {
           停用（保留配置但不连接）
         </label>
 
-        <p v-if="submitError !== null" class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+        <Alert v-if="submitError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
           {{ submitError }}
-        </p>
+        </Alert>
 
         <div class="flex justify-end gap-2">
           <Button variant="outline" :disabled="submitting" @click="exitEdit">取消</Button>
@@ -447,8 +455,8 @@ onMounted(() => {
       </div>
     </section>
 
-    <p v-if="reloadError !== null" class="rounded-sm border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+    <Alert v-if="reloadError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
       {{ reloadError }}
-    </p>
+    </Alert>
   </div>
 </template>
