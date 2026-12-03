@@ -23,7 +23,7 @@ export interface ToolContext {
   db: GatewayDb
   sessionId: string | null
   /** 来源驾驶者（审计/ session.source 用） */
-  source: 'mcp-stdio' | 'http'
+  source: 'mcp-stdio' | 'mcp-http' | 'http'
   /** boot 绑定项目（gateway 单项目实例；全部工具作用于它，session 记账绑定它） */
   activeProject: { id: string; path: string }
 }

@@ -28,6 +28,14 @@ export const ErrorCode = {
   Timeout: 'E_TIMEOUT',
   /** godot-ai op 执行失败（上游错误原样透传，不静默降级） */
   GodotAI: 'E_GODOT_AI',
+  /** sand3d 运行环境未就绪（venv/runner 缺失；先跑 pnpm sand3d:setup） */
+  Sand3dEnvMissing: 'E_SAND3D_ENV_MISSING',
+  /** sand3d 程序执行失败（语法/运行时错误，traceback 尾部随行） */
+  Sand3dProgramFailed: 'E_SAND3D_PROGRAM_FAILED',
+  /** sand3d vendored 文档缺失或篇目不存在 */
+  Sand3dDocsMissing: 'E_SAND3D_DOCS_MISSING',
+  /** godot-ai vendored 文档缺失或篇目不存在 */
+  EditorDocsMissing: 'E_EDITOR_DOCS_MISSING',
   /** 未归类内部错误 */
   Internal: 'E_INTERNAL'
 } as const

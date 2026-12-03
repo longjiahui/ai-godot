@@ -32,10 +32,11 @@
 - **传输**：`http://127.0.0.1:<port>`（port = 插件发现端口 `ANFOGAME_GODOTAI_HTTP_PORT`，默认 8000，与 vendored 插件 EditorSetting 一致——单实例硬约束）。
 - **鉴权 fail-closed**：除 `GET /health` 外全部需要 `Authorization: Bearer <ANFOGAME_GATEWAY_TOKEN>`；未配置或不匹配 → 401。`/godot-ai/status` 用独立 capability bearer（插件专用，不在壳协议内）。
 - **信封**（全端点 200）：`{ c: 0, data }` | `{ c: <错误码>, data: null, message }`。业务错误 HTTP 200 + 信封；非业务错误 500 + E_INTERNAL；message 仅展示，排障尾迹由 GatewayError.details 并入 message。
-- **错误码全集**：spec `EnvelopeError.c` 枚举（E_BAD_REQUEST / E_AUTH_REQUIRED / E_CHAT_THREAD_NOT_FOUND / E_PROJECT_INVALID / E_PATH_ESCAPED / E_PORT_OCCUPIED / E_GODOT_MISSING / E_GODOT_SPAWN_FAILED / E_EDITOR_DOWN / E_TEST_FAILED / E_TIMEOUT / E_GODOT_AI / E_INTERNAL）。
+- **错误码全集**：spec `EnvelopeError.c` 枚举（E_BAD_REQUEST / E_AUTH_REQUIRED / E_CHAT_THREAD_NOT_FOUND / E_PROJECT_INVALID / E_PATH_ESCAPED / E_PORT_OCCUPIED / E_GODOT_MISSING / E_GODOT_SPAWN_FAILED / E_EDITOR_DOWN / E_TEST_FAILED / E_TIMEOUT / E_GODOT_AI / E_SAND3D_ENV_MISSING / E_SAND3D_PROGRAM_FAILED / E_SAND3D_DOCS_MISSING / E_EDITOR_DOCS_MISSING / E_INTERNAL）。
 - **端点**：
   - `GET /health`（免鉴权，sidecar 就绪判定）
-  - `GET /tools` · `POST /tools/{name}`（聚合面唯一入口；`x-anfogame-session` 头 = 记账归属；工具名枚举锁 TOOL_NAMES（`test_run / editor_start / editor_stop / editor_status / editor_call`——gateway 是项目配套，boot env 绑定单项目，全部工具作用于它，无 projectId 入参）；入参真实校验 = registry zod）
+  - `GET /tools` · `POST /tools/{name}`（聚合面唯一入口；`x-anfogame-session` 头 = 记账归属；工具名枚举锁 TOOL_NAMES（`test_run / editor_start / editor_stop / editor_status / editor_call / editor_docs / sand3d_run / sand3d_docs`——gateway 是项目配套，boot env 绑定单项目，全部工具作用于它，无 projectId 入参）；入参真实校验 = registry zod）
+  - `POST /mcp`（MCP streamable-HTTP 端点，**stateless**：每请求独立 server+transport、无 session 表，`enableJsonResponse` 单 JSON 响应；GET/DELETE 恒 405。工具面与 stdio/HTTP 三面同源 = `src/mcp-server.ts` 工厂（同一 registry + 信封投影），记账 source=`mcp-http`、sessionId 无归属。外部客户端接入 = URL `http://127.0.0.1:<port>/mcp` + 头 `Authorization: Bearer <token>`；launcher 运行信息块展示该 URL 与掩码 token）
   - `POST/GET /chat-threads`（create 载荷 `{title?}`，projectId 由 gateway stamp = boot 项目；list 默认过滤已归档）、`GET /chat-threads/{id}`、`PUT /chat-threads/{id}/snapshot`、`PATCH /chat-threads/{id}`（{title?, archived?} 至少一项；archived=true 软删）、`DELETE /chat-threads/{id}`（thread 1:1 gateway session；删 thread 留 session 行）
   - `GET /audit`、`GET /sessions`（只读）
 - **多实例语义**：多项目并行 = 每 workspace 一个 gateway 实例（端口对由壳分配并注入 env；DB = `<项目>/.anfogame/gateway.db`；编辑器端口经插件注入补丁的 `GODOT_AI_HTTP_PORT/WS_PORT` env 与实例对齐；capability record 文件名按端口区分）。外部 MCP 接入同用该实例的 env 组合。
@@ -50,9 +51,9 @@
 
 ## 5. 壳侧 sidecar 生命周期契约（传输层，见 shell `src/main/gateway/manager.ts`）
 
-1. 壳启动后按需 ensure：先 `GET /health` 探活——已有实例（外部 agent 的 MCP 实例）直接复用（须 env 显式 `ANFOGAME_GATEWAY_TOKEN`，否则 `E_GATEWAY_TOKEN_REQUIRED` fail-fast）；未运行则 spawn Bun sidecar（`apps/gateway/src/index.ts`）。
-2. spawn 时 token = env 透传 || 壳生成随机值（经 env 注入子进程）；bun 解析链 `ANFOGAME_BUN` → PATH → `~/.bun/bin` → fnm 全局。
-3. 就绪 = `/health` 200（20s 超时 fail-fast，附 stderr 尾迹）；壳退出只终止自己 spawn 的子进程（R6 显式 PID）。
+1. 壳启动配套 = **每项目实例独立 spawn 自己的 sidecar**（`apps/gateway/src/index.ts`；端口对/DB/boot 项目 env 全部按实例注入，无「复用已有实例」分支——多项目并行后端口隔离，复用不存在）；`GET /health` 只作就绪判定（20s 超时 fail-fast）。
+2. spawn 时 token = env 透传 || 壳生成随机值（经 env 注入子进程，壳留存最近值供 launcher 运行信息块展示）；bun 解析链 `ANFOGAME_BUN` → PATH → `~/.bun/bin` → fnm 全局。
+3. 就绪 = `/health` 200（20s 超时 fail-fast，附 stderr 尾迹）；壳退出只终止自己 spawn 的子进程（R6 显式 PID）。sidecar 崩溃后下次 gateway 域调用自动重 spawn（token 可能重新生成，launcher 以下次 companion-list 拉取为准）。
 
 ## 6. 变更纪律
 

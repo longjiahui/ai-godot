@@ -1,10 +1,12 @@
 /**
- * chat 折叠状态机（renderer 自有消息模型）：ChatEvent 流 → ChatMessage[]。
- * 纯函数（直接操作传入状态，Vue reactive 由调用方持有）；协议违约一律抛错暴露，不静默吞。
- * vitest 锁定（tests/chat-projection.test.ts）。
+ * chat 折叠状态机（共享模块）：ChatEvent 流 → ChatMessage[]。
+ * main / renderer 共用同一实现（SSOT）：renderer 折叠实时事件流为舞台投影；
+ * main 以同一状态机维护在途 run 的活投影（runState.live），会话装载时并入快照投影返回，
+ * 刷新/切会话后活内容完整恢复且后续事件合法续流。协议违约一律抛错暴露，不静默吞。
+ * 纯函数（直接操作传入状态，Vue reactive 由调用方持有）；vitest 锁定（tests/chat-projection.test.ts）。
  */
 
-import type { ChatEvent, ChatImagePart, ChatMessage, ChatMessagePart, ChatProjection, ChatToolCallPart } from '../../../shared/ipc'
+import type { ChatEvent, ChatImagePart, ChatMessage, ChatMessagePart, ChatProjection, ChatToolCallPart } from './ipc'
 
 let seq = 0
 
@@ -14,17 +16,29 @@ function nextId(prefix: string): string {
 }
 
 export function createChatProjection(): ChatProjection {
-  return { messages: [], isRunning: false, lastError: null, currentAssistantId: null }
+  return { messages: [], isRunning: false, toolPreparing: false, lastError: null, currentAssistantId: null }
 }
 
 /**
- * 切回「在途 run」的会话时重建 run 容器（附加续流模式）：
- * run 前半段内容已随切走时的投影丢弃，此处只保证后续事件流可合法折叠；
- * run 结束后由快照回填完整历史（useStageChat 在 run-finished 后重拉）。
+ * 装载含在途 run 的会话后重对齐续流状态（幂等）：
+ * isRunning=true 且 currentAssistantId 对齐装载结果中尾部 assistant 消息（main 活投影消息
+ * 已并入装载结果——刷新/切会话恢复的活内容继续在此累积）；装载结果无 assistant 消息
+ * （main 活投影降级丢失的兜底）→ 追加空 run 容器，保证后续事件合法落位不违约。
  */
-export function beginLiveRun(state: ChatProjection): void {
-  if (state.isRunning) return
+export function resumeLiveRun(state: ChatProjection): void {
   state.isRunning = true
+  let last: ChatMessage | undefined
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const m = state.messages[i]
+    if (m !== undefined && m.role === 'assistant') {
+      last = m
+      break
+    }
+  }
+  if (last !== undefined) {
+    state.currentAssistantId = last.id
+    return
+  }
   const msg: ChatMessage = { id: nextId('assistant'), role: 'assistant', parts: [] }
   state.currentAssistantId = msg.id
   state.messages.push(msg)
@@ -32,7 +46,8 @@ export function beginLiveRun(state: ChatProjection): void {
 
 /**
  * 用户消息不经事件流（main 不回显），由发送路径直接 append；images = 附件缩略
- * （发送路径用 objectURL/dataUrl 预览源，run 终态快照回填后由 dataUrl 替换）。
+ * （发送路径用 objectURL/dataUrl 预览源，run 终态快照回填后由 dataUrl 替换；
+ * main 活投影路径传归一化 dataUrl，装载恢复即为渲染终态）。
  */
 export function appendUserMessage(state: ChatProjection, text: string, images?: readonly ChatImagePart[]): void {
   const parts: ChatMessagePart[] = []
@@ -75,10 +90,18 @@ export function applyChatEvent(state: ChatProjection, ev: ChatEvent): void {
     case 'run-started': {
       if (state.isRunning) throw new Error('事件流违约：run-started 在 run 进行中到达')
       state.isRunning = true
+      state.toolPreparing = false
       state.lastError = null
       const msg: ChatMessage = { id: nextId('assistant'), role: 'assistant', parts: [] }
       state.currentAssistantId = msg.id
       state.messages.push(msg)
+      return
+    }
+    case 'tool-call-preparing': {
+      // 模型正在流式生成工具入参（SDK tool-call-delta 投影，无负载纯信号）：瞬态置位，
+      // 不进 messages（快照装载天然无残留）。重复置位幂等（IPC 边沿抑制在 main emit 单点）。
+      requireCurrentAssistant(state, 'tool-call-preparing')
+      state.toolPreparing = true
       return
     }
     case 'reasoning-delta': {
@@ -98,6 +121,7 @@ export function applyChatEvent(state: ChatProjection, ev: ChatEvent): void {
     }
     case 'tool-call': {
       const msg = requireCurrentAssistant(state, 'tool-call')
+      state.toolPreparing = false
       if (msg.parts.some((p) => isToolCallPart(p) && p.toolCallId === ev.toolCallId)) {
         throw new Error(`事件流违约：toolCallId 重复（${ev.toolCallId}）`)
       }
@@ -124,6 +148,7 @@ export function applyChatEvent(state: ChatProjection, ev: ChatEvent): void {
     case 'run-finished': {
       if (!state.isRunning) throw new Error('事件流违约：run-finished 在无 run 时到达')
       state.isRunning = false
+      state.toolPreparing = false
       state.currentAssistantId = null
       if (ev.status === 'error') state.lastError = ev.errorMessage ?? 'run 失败（无错误信息）'
       return

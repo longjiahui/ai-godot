@@ -13,6 +13,8 @@ export interface GatewayConfig {
   godotExe: string
   /** vendored godot-ai 插件目录（addons/godot_ai，项目创建/登记注入源） */
   vendorPluginDir: string
+  /** vendored godot-ai 上游文档目录（editor_docs 按需读原位；与 vendored 插件同源同版本） */
+  vendorDocsDir: string
   /** 项目模板目录 */
   templatesDir: string
   /** SQLite 数据库文件路径（项目配套数据；壳侧注入 <项目>/.anfogame/gateway.db） */
@@ -25,6 +27,10 @@ export interface GatewayConfig {
   httpToken: string | null
   /** 日志等级 */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
+  /** sand3d uv 环境目录（含 pyproject.toml/.venv/runner.py；setup 产物） */
+  sand3dEnvDir: string
+  /** sand3d runner 执行超时（ms） */
+  sand3dTimeoutMs: number
   /** boot 绑定项目 id（壳启动配套时注入；gateway 单项目实例，外部 MCP 同语义） */
   activeProjectId: string
   /** boot 绑定项目绝对路径（含 project.godot；启动时校验） */
@@ -70,6 +76,7 @@ export function loadConfig(srcDir: string = import.meta.dir, envSource: NodeJS.P
     repoRoot,
     godotExe: envSource['ANFOGAME_GODOT_EXE']?.trim() || path.join(repoRoot, 'tools', 'godot', 'Godot_v4.7.2-stable_win64.exe'),
     vendorPluginDir: envSource['ANFOGAME_VENDOR_PLUGIN_DIR']?.trim() || path.join(repoRoot, 'vendor', 'godot-ai', 'plugin', 'addons', 'godot_ai'),
+    vendorDocsDir: envSource['ANFOGAME_VENDOR_DOCS_DIR']?.trim() || path.join(repoRoot, 'vendor', 'godot-ai', 'docs'),
     templatesDir: envSource['ANFOGAME_TEMPLATES_DIR']?.trim() || path.join(repoRoot, 'templates'),
     dbPath: envSource['ANFOGAME_GATEWAY_DB']?.trim() || path.join(activeProjectPath, '.anfogame', 'gateway.db'),
     // 默认与 vendored 插件 EditorSettings 缺省一致（8000/9500）；多项目并行由壳按实例分配并经
@@ -78,17 +85,24 @@ export function loadConfig(srcDir: string = import.meta.dir, envSource: NodeJS.P
     godotAiWsPort: intEnv2(envSource, 'ANFOGAME_GODOTAI_WS_PORT', 9500),
     httpToken: envSource['ANFOGAME_GATEWAY_TOKEN']?.trim() || null,
     logLevel,
+    sand3dEnvDir: envSource['ANFOGAME_SAND3D_ENV_DIR']?.trim() || path.join(repoRoot, 'apps', 'gateway', 'sand3d'),
+    sand3dTimeoutMs: intEnvRange(envSource, 'ANFOGAME_SAND3D_TIMEOUT_MS', 120_000, 1_000, 3_600_000),
     activeProjectId,
     activeProjectPath
   }
 }
 
 function intEnv2(envSource: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  return intEnvRange(envSource, name, fallback, 1, 65535)
+}
+
+/** 范围受限整数 env（端口 / 超时等共用）：fail-fast，非法值启动即抛。 */
+function intEnvRange(envSource: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
   const raw = envSource[name]?.trim()
   if (raw === undefined || raw === '') return fallback
   const n = Number(raw)
-  if (!Number.isInteger(n) || n <= 0 || n > 65535) {
-    throw new GatewayError(ErrorCode.BadRequest, `${name} 必须是 1-65535 的整数，得到: ${raw}`)
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new GatewayError(ErrorCode.BadRequest, `${name} 必须是 ${min}-${max} 的整数，得到: ${raw}`)
   }
   return n
 }

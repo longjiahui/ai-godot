@@ -18,7 +18,7 @@ export interface ToolCallPartView {
  * 数据经 props 传入（组渲染逐条传 part）；part 作用域版见 MessageToolCallGroup（s.message 面取数）。
  */
 import { computed, ref } from 'vue'
-import { ChevronDown, ChevronRight, CircleCheck, LoaderCircle, TriangleAlert } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, LoaderCircle, TriangleAlert } from 'lucide-vue-next'
 import AutoScrollView from '@/components/AutoScrollView.vue'
 
 const props = defineProps<{ part: ToolCallPartView }>()
@@ -66,8 +66,8 @@ const resultText = computed(() => {
         class="size-3 flex-none animate-spin text-primary motion-reduce:animate-none"
         aria-hidden="true"
       />
-      <CircleCheck v-else-if="view.isError !== true" class="size-3 flex-none text-chart-2" aria-hidden="true" />
-      <TriangleAlert v-else class="size-3 flex-none text-destructive" aria-hidden="true" />
+      <!-- 成功态无 indicator（安静即成功）；仅失败显示红警示 -->
+      <TriangleAlert v-else-if="view.isError === true" class="size-3 flex-none text-destructive" aria-hidden="true" />
       <span class="truncate text-[11px] font-medium text-foreground">{{ view.toolName ?? 'tool' }}</span>
       <span v-if="running" class="flex-none text-[10px] text-muted-foreground">执行中…</span>
       <span v-else-if="view.isError === true" class="flex-none text-[10px] text-destructive">失败</span>

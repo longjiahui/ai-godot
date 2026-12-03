@@ -5,7 +5,7 @@
  *   勾选 + 自定义模型 chips 增删），模型是复数的；
  * - enabled（Switch）：停用 = 保留配置但不出现在模型选择器、发送拒绝；
  * - apiKey 恒掩码回显；编辑留空 = 保留已存密钥；
- * - 保存/删除由 main 校验 + 原子写回（run 中被 E_CHAT_RUNNING 拒绝，内联展示）；变更 per-send 生效；
+ * - 保存/删除由 main 校验 + 原子写回（连接变更 per-send 生效，运行中放行不互斥）；
  * - 「测试连接」显式点击触发（GET /models 探测鉴权，零 token 成本）。
  * 数据源 = useConnectors 单例（与输入区模型选择器共享同一份状态）。
  */
@@ -14,11 +14,11 @@ import { Image as ImageIcon, LoaderCircle, PlugZap, Plus, X } from 'lucide-vue-n
 import { dialogs } from 'virtual:dialogs'
 import { callShell, ShellError } from '@/lib/shell'
 import { useConnectors } from '@/composables/useConnectors'
+import { Input } from '@/components/anfo'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -253,6 +253,11 @@ onMounted(() => {
       {{ loadError }}
     </Alert>
 
+    <!-- 操作错误（列表 toggle/save 等即时反馈）：固定在面板顶部，开关操作视线内必可见 -->
+    <Alert v-if="opError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
+      {{ opError }}
+    </Alert>
+
     <!-- 列表（启用 Switch + 行内操作） -->
     <section class="flex flex-col">
       <div class="flex items-center justify-between">
@@ -274,9 +279,9 @@ onMounted(() => {
           class="flex items-center gap-2.5 border-b py-2 last:border-b-0"
         >
           <Switch
-            :checked="view.enabled"
+            :model-value="view.enabled"
             :aria-label="`${view.enabled ? '停用' : '启用'} ${view.name}`"
-            @update:checked="onToggle(view)"
+            @update:model-value="onToggle(view)"
           />
           <div class="flex min-w-0 flex-1 flex-col">
             <div class="flex items-center gap-2">
@@ -390,7 +395,7 @@ onMounted(() => {
       </div>
 
       <div class="flex items-center gap-2">
-        <Switch id="connector-enabled" v-model:checked="editing.enabled" :disabled="submitting" />
+        <Switch id="connector-enabled" v-model="editing.enabled" :disabled="submitting" />
         <Label for="connector-enabled" class="cursor-pointer font-normal">启用（出现在输入区模型选择器中；停用则保留配置但不可选）</Label>
       </div>
 
@@ -423,9 +428,5 @@ onMounted(() => {
         </Button>
       </div>
     </div>
-
-    <Alert v-if="opError !== null" variant="destructive" class="rounded-md px-2 py-1.5 text-xs">
-      {{ opError }}
-    </Alert>
   </div>
 </template>

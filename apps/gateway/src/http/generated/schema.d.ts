@@ -109,6 +109,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 恒 405（stateless 不提供 SSE 监听流） */
+        get: operations["mcpStreamableHttpGet"];
+        put?: never;
+        /**
+         * MCP streamable-HTTP 端点（JSON-RPC 2.0；stateless：每请求独立实例，无 session 表；工具面与 stdio/HTTP 同源）
+         * @description 传输层 = MCP streamable-HTTP（enableJsonResponse：POST 恒单 JSON 响应，无 SSE 监听流）。
+         *     鉴权与工具面同一 Bearer token（fail-closed）。工具调用记账 source=mcp-http、sessionId 无归属。
+         *     GET/DELETE 返回 405（stateless 不提供 SSE 流与 session 删除）。
+         */
+        post: operations["mcpStreamableHttp"];
+        /** 恒 405（stateless 无 session 可删除） */
+        delete: operations["mcpStreamableHttpDelete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit": {
         parameters: {
             query?: never;
@@ -215,7 +239,7 @@ export interface components {
              * @description gateway 业务错误码（ErrorCode 全集）
              * @enum {string}
              */
-            c: "E_BAD_REQUEST" | "E_AUTH_REQUIRED" | "E_CHAT_THREAD_NOT_FOUND" | "E_PROJECT_INVALID" | "E_PATH_ESCAPED" | "E_PORT_OCCUPIED" | "E_GODOT_MISSING" | "E_GODOT_SPAWN_FAILED" | "E_EDITOR_DOWN" | "E_TEST_FAILED" | "E_TIMEOUT" | "E_GODOT_AI" | "E_INTERNAL";
+            c: "E_BAD_REQUEST" | "E_AUTH_REQUIRED" | "E_CHAT_THREAD_NOT_FOUND" | "E_PROJECT_INVALID" | "E_PATH_ESCAPED" | "E_PORT_OCCUPIED" | "E_GODOT_MISSING" | "E_GODOT_SPAWN_FAILED" | "E_EDITOR_DOWN" | "E_TEST_FAILED" | "E_TIMEOUT" | "E_GODOT_AI" | "E_SAND3D_ENV_MISSING" | "E_SAND3D_PROGRAM_FAILED" | "E_SAND3D_DOCS_MISSING" | "E_EDITOR_DOCS_MISSING" | "E_INTERNAL";
             data: null;
             message: string;
         };
@@ -276,7 +300,7 @@ export interface components {
             /** @description boot 绑定项目 id（成功工具调用回填） */
             project_id?: string | null;
             /** @enum {string} */
-            source: "mcp-stdio" | "http";
+            source: "mcp-stdio" | "mcp-http" | "http";
             agent?: string | null;
             started_at: string;
             ended_at?: string | null;
@@ -352,7 +376,7 @@ export interface operations {
             };
             path: {
                 /** @description 工具名（与 gateway schema SSOT 的 TOOL_NAMES 一致；壳侧 typecheck AssertEqual 锁定） */
-                name: "test_run" | "editor_start" | "editor_stop" | "editor_status" | "editor_call";
+                name: "test_run" | "editor_start" | "editor_stop" | "editor_status" | "editor_call" | "editor_docs" | "sand3d_run" | "sand3d_docs";
             };
             cookie?: never;
         };
@@ -524,6 +548,89 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    mcpStreamableHttpGet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["Unauthorized"];
+            /** @description 方法不支持 */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvelopeError"];
+                };
+            };
+        };
+    };
+    mcpStreamableHttp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description JSON-RPC 2.0 单请求（initialize / tools/list / tools/call 等；真实校验面 = MCP SDK 传输层） */
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description JSON-RPC 2.0 响应（信封在 tools/call 的 content[0].text 内，与 HTTP 工具面同约定） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description 非 JSON-RPC 请求体（传输层校验拒绝） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    mcpStreamableHttpDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["Unauthorized"];
+            /** @description 方法不支持 */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvelopeError"];
+                };
+            };
         };
     };
     queryAudit: {

@@ -9,7 +9,7 @@
 openapi: 3.1.0
 info:
   title: anfogame gateway HTTP
-  version: 0.5.0
+  version: 0.7.0
   description: |
     统一响应信封（与壳同约定）：{ c: 0, data } 正常；{ c: <错误码>, data: null, message } 业务错误（HTTP 200）。
     message 仅作展示；排障尾迹由 gateway 侧并入 message（describeError）。鉴权 fail-closed：
@@ -80,6 +80,9 @@ paths:
               - editor_stop
               - editor_status
               - editor_call
+              - editor_docs
+              - sand3d_run
+              - sand3d_docs
         - name: x-anfogame-session
           in: header
           required: false
@@ -214,6 +217,60 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/OkChatThreadMeta'
                   - $ref: '#/components/schemas/EnvelopeError'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /mcp:
+    post:
+      operationId: mcpStreamableHttp
+      tags: [tools]
+      summary: MCP streamable-HTTP 端点（JSON-RPC 2.0；stateless：每请求独立实例，无 session 表；工具面与 stdio/HTTP 同源）
+      description: |
+        传输层 = MCP streamable-HTTP（enableJsonResponse：POST 恒单 JSON 响应，无 SSE 监听流）。
+        鉴权与工具面同一 Bearer token（fail-closed）。工具调用记账 source=mcp-http、sessionId 无归属。
+        GET/DELETE 返回 405（stateless 不提供 SSE 流与 session 删除）。
+      requestBody:
+        required: true
+        description: JSON-RPC 2.0 单请求（initialize / tools/list / tools/call 等；真实校验面 = MCP SDK 传输层）
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: JSON-RPC 2.0 响应（信封在 tools/call 的 content[0].text 内，与 HTTP 工具面同约定）
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: 非 JSON-RPC 请求体（传输层校验拒绝）
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      operationId: mcpStreamableHttpGet
+      tags: [tools]
+      summary: 恒 405（stateless 不提供 SSE 监听流）
+      responses:
+        '405':
+          description: 方法不支持
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      operationId: mcpStreamableHttpDelete
+      tags: [tools]
+      summary: 恒 405（stateless 无 session 可删除）
+      responses:
+        '405':
+          description: 方法不支持
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /audit:
@@ -378,6 +435,10 @@ components:
             - E_TEST_FAILED
             - E_TIMEOUT
             - E_GODOT_AI
+            - E_SAND3D_ENV_MISSING
+            - E_SAND3D_PROGRAM_FAILED
+            - E_SAND3D_DOCS_MISSING
+            - E_EDITOR_DOCS_MISSING
             - E_INTERNAL
         data: { type: 'null' }
         message: { type: string }
@@ -452,7 +513,7 @@ components:
       properties:
         id: { type: string }
         project_id: { type: [string, 'null'], description: boot 绑定项目 id（成功工具调用回填） }
-        source: { type: string, enum: [mcp-stdio, http] }
+        source: { type: string, enum: [mcp-stdio, mcp-http, http] }
         agent: { type: [string, 'null'] }
         started_at: { type: string }
         ended_at: { type: [string, 'null'] }

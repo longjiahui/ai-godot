@@ -109,8 +109,15 @@ export class GatewayManager {
   private child: ChildProcess | null = null
   private clientPromise: Promise<GatewayClient> | null = null
   private disposed = false
+  /** 最近一次 spawn 使用的 token（自动重启重生后随 spawn 更新；launcher 运行信息块展示源） */
+  private lastToken: string | null = null
 
   constructor(private readonly opts: GatewayProjectOptions) {}
+
+  /** 运行信息投影：baseUrl 恒定（端口在构造期已分配）；token null = 尚未 spawn 过。 */
+  info(): { baseUrl: string; token: string | null } {
+    return { baseUrl: `http://127.0.0.1:${String(this.opts.httpPort)}`, token: this.lastToken }
+  }
 
   /** 幂等 ensure：spawn 自己的 sidecar（端口隔离，无复用分支）。失败后允许重试（清空 memo）。 */
   ensure(): Promise<GatewayClient> {
@@ -148,6 +155,7 @@ export class GatewayManager {
     }
     const baseUrl = `http://127.0.0.1:${String(this.opts.httpPort)}`
     const token = process.env['ANFOGAME_GATEWAY_TOKEN'] || randomBytes(32).toString('hex')
+    this.lastToken = token
     logger.info('gateway: 启动项目配套 sidecar', {
       bunExe,
       entry,
@@ -180,6 +188,12 @@ export class GatewayManager {
     child.on('exit', (code) => {
       exited = { code }
       logger.error('gateway sidecar exited', { pid, code, stderrTail: tail.value })
+      // 崩溃后清空 ensure memo：下次 gateway 域调用（列表/装载/工具）自动重 spawn，
+      // 不留「memoized 死 client」——否则 sidecar 退出后全部 gateway 功能静默死亡且永不恢复
+      if (!this.disposed && this.clientPromise !== null) {
+        this.clientPromise = null
+        logger.warn('gateway sidecar 将在下次调用时自动重启')
+      }
     })
 
     return this.waitReady(baseUrl, token, pid, () => exited, tail)

@@ -20,7 +20,7 @@ const {
   selectSession,
   createDraftSession,
   archiveSession,
-  runningThreadId,
+  runningThreadIds,
   loadingSessions,
   lastError
 } = useWorkspace()
@@ -80,7 +80,7 @@ async function openArchive(id: string, title: string): Promise<void> {
       <li v-for="session in sessions" :key="session.id">
         <div
           data-testid="session-row"
-          class="group/row relative flex w-full cursor-pointer items-center gap-2 py-1.5 pl-6 pr-3 text-left transition-colors"
+          class="group/row relative flex w-full cursor-pointer items-center gap-2 py-1.5 pl-3 pr-3 text-left transition-colors"
           :class="
             session.id === selectedSessionId
               ? 'bg-accent text-accent-foreground'
@@ -98,10 +98,11 @@ async function openArchive(id: string, title: string): Promise<void> {
             aria-hidden="true"
           />
 
-          <!-- 运行状态指示：运行中 = 旋转 loader；空闲 = 空心占位圈（runningThreadId 全局单源） -->
+          <!-- 运行状态指示（多会话并行集合）：运行中 = 旋转 loader；空闲 = 空心占位圈 -->
           <span class="flex size-3 flex-none items-center justify-center" aria-hidden="true">
             <LoaderCircle
-              v-if="session.id === runningThreadId"
+              v-if="runningThreadIds.includes(session.id)"
+              data-testid="session-running"
               class="size-3 animate-spin text-primary motion-reduce:animate-none"
             />
             <span v-else class="size-1.5 rounded-full border border-current opacity-40" />
@@ -114,21 +115,23 @@ async function openArchive(id: string, title: string): Promise<void> {
             {{ session.title }}
           </span>
 
+          <!-- 归档仅对真实会话可用：draft 占位在 gateway 上不存在，归档必失败 -->
           <div
+            v-if="!session.draft"
             class="absolute right-1.5 flex gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100"
           >
             <Tooltip>
               <TooltipTrigger as-child>
                 <Button
                   variant="ghost"
-                  class="size-6 rounded-md text-muted-foreground hover:bg-background hover:text-foreground [&_svg]:size-3"
+                  class="size-6 rounded-md text-muted-foreground hover:bg-transparent hover:text-foreground [&_svg]:size-3"
                   :aria-label="`归档 ${session.title}`"
                   @click.stop="openArchive(session.id, session.title)"
                 >
                   <Archive />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>归档 {{ session.title }}</TooltipContent>
+              <TooltipContent side="bottom" align="end">归档 {{ session.title }}</TooltipContent>
             </Tooltip>
           </div>
         </div>
@@ -150,7 +153,7 @@ async function openArchive(id: string, title: string): Promise<void> {
             设置
           </Button>
         </TooltipTrigger>
-        <TooltipContent>设置（常规 / 连接 / MCP / 技能）</TooltipContent>
+        <TooltipContent side="bottom" align="end">设置（常规 / 连接 / MCP / 技能）</TooltipContent>
       </Tooltip>
     </div>
   </aside>

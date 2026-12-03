@@ -1,6 +1,10 @@
 # dependencies
 node_modules/
 
+# sand3d python venv（uv sync 产物；uv.lock 进 git，.venv 不进）
+apps/gateway/sand3d/.venv/
+__pycache__/
+
 # build output
 out/
 dist/

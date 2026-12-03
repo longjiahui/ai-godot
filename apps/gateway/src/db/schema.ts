@@ -11,7 +11,7 @@ export const sessions = sqliteTable('sessions', {
   id: text('id').primaryKey(),
   /** 首个被操作的项目绑定时回填；连接级 session 可暂为 null */
   projectId: text('project_id'),
-  /** 来源驾驶者：'mcp-stdio' | 'http' */
+  /** 来源驾驶者：'mcp-stdio' | 'mcp-http' | 'http' */
   source: text('source').notNull(),
   /** 客户端自报标识（MCP clientInfo.name / HTTP header），可空 */
   agent: text('agent'),

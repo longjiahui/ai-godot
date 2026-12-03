@@ -12,6 +12,7 @@ import { EditorSupervisor } from './editor/supervisor'
 import { ToolRegistry, type ToolContext } from './tools/registry'
 import { registerCoreTools } from './tools/definitions'
 import { registerEditorTools } from './tools/editor'
+import { registerSand3dTools } from './tools/sand3d'
 
 /** boot 绑定项目（gateway 单项目实例的最小项目面）。 */
 export interface ActiveProject {
@@ -63,6 +64,7 @@ export function buildRuntime(cfgOverride?: Partial<GatewayConfig>): Runtime {
 
   registerCoreTools(registry)
   registerEditorTools(registry, runtime)
+  registerSand3dTools(registry)
 
   logger.info('gateway runtime built', {
     db: cfg.dbPath,

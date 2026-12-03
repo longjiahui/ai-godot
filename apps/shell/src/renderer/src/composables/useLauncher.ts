@@ -1,12 +1,24 @@
 /**
  * manager 页数据面（launcher 单例）：项目发现 = localStorage 路径列表（`anfogame.project-paths`）
  * + 逐行 IPC readMeta（磁盘事实源 .anfogame/project.json）。启动前校验目录存在，失同步以磁盘为准。
- * 「移除出列表」即归档（目录与数据不动，重新添加即找回）；重复启动同项目 = 聚焦（main 单点）。
+ * 「移除出列表」即归档（目录与数据不动，重新添加即找回）。
+ * 运行信息单源 = main `app:companion-list`（状态/窗口开合/地址/token，按 projectId 索引）；
+ * 广播 `app:companion-status` 作失效信号重拉；行三态 = rowPhase 纯函数（launching 期 = 组件本地瞬态）。
  */
 
 import { ref } from 'vue'
-import type { ProjectMeta } from '../../../shared/ipc'
+import type { CompanionRuntimeInfo, LaunchMode, ProjectMeta } from '../../../shared/ipc'
+import {
+  infoOf as infoOfPure,
+  rowPhase as rowPhasePure,
+  type LauncherRow,
+  type RowPhase
+} from '@/launcher/row-model'
 import { callShell, isShellError, type ShellError } from '@/lib/shell'
+
+/** 行投影纯函数面（SSOT = @/launcher/row-model，零 DOM 模块；此处只绑定模块单例 infos）。 */
+export { tokenMask } from '@/launcher/row-model'
+export type { LauncherRow, RowPhase } from '@/launcher/row-model'
 
 const PATHS_KEY = 'anfogame.project-paths'
 
@@ -23,17 +35,9 @@ function savePaths(paths: string[]): void {
   localStorage.setItem(PATHS_KEY, JSON.stringify(paths))
 }
 
-/** 列表行：path + 异步装载的元数据（null = 未登记/读取失败，可移除）。 */
-export interface LauncherRow {
-  path: string
-  meta: ProjectMeta | null
-  metaError: string | null
-  launching: boolean
-  running: boolean
-}
-
 const rows = ref<LauncherRow[]>([])
-const runningIds = ref<string[]>([])
+/** 运行信息（projectId → info）：main 单源的本地投影，广播失效信号 + invoke 后重拉收敛。 */
+const infos = ref<Record<string, CompanionRuntimeInfo>>({})
 const listError = ref<ShellError | null>(null)
 const booting = ref(false)
 
@@ -41,11 +45,25 @@ function pathsRef(): string[] {
   return loadPaths()
 }
 
-async function refreshRunning(): Promise<void> {
+/** 行的运行信息（模块单例 infos 绑定便捷面；纯函数 SSOT = @/launcher/row-model）。 */
+export function infoOf(row: LauncherRow): CompanionRuntimeInfo | null {
+  return infoOfPure(infos.value, row)
+}
+
+/** 行三态（模块单例 infos 绑定便捷面）。 */
+export function rowPhase(row: LauncherRow): RowPhase {
+  return rowPhasePure(infos.value, row)
+}
+
+/** 拉取运行信息（main 单源；失败清空投影——陈旧「运行中」比诚实空载更危险）。 */
+async function refreshInfos(): Promise<void> {
   try {
-    runningIds.value = await callShell(window.shell.appRunningProjects())
+    const list = await callShell(window.shell.appCompanionList())
+    const next: Record<string, CompanionRuntimeInfo> = {}
+    for (const info of list) next[info.projectId] = info
+    infos.value = next
   } catch {
-    runningIds.value = []
+    infos.value = {}
   }
 }
 
@@ -56,14 +74,13 @@ async function reload(): Promise<void> {
   const paths = pathsRef()
   const next: LauncherRow[] = []
   for (const p of paths) {
-    const row: LauncherRow = { path: p, meta: null, metaError: null, launching: false, running: false }
+    const row: LauncherRow = { path: p, meta: null, metaError: null, launching: false }
     try {
       row.meta = await callShell(window.shell.projectReadMeta(p))
       if (row.meta === null) row.metaError = '未登记（缺 .anfogame/project.json）'
     } catch (e) {
       row.metaError = e instanceof Error ? e.message : String(e)
     }
-    row.running = row.meta !== null && runningIds.value.includes(row.meta.id)
     next.push(row)
   }
   rows.value = next
@@ -72,15 +89,13 @@ async function reload(): Promise<void> {
 
 /** 添加项目（登记）：pickDirectory 由组件驱动；此处仅登记已选目录（含 project.godot 校验在 main）。 */
 async function addDiscovered(dir: string, injectPlugin: boolean): Promise<ProjectMeta> {
-  const outcome = await callShell(
-    window.shell.projectCreate({ mode: 'register', dir, injectPlugin })
-  )
+  const outcome = await callShell(window.shell.projectCreate({ mode: 'register', dir, injectPlugin }))
   const paths = pathsRef()
   if (!paths.includes(outcome.project.path)) {
     savePaths([...paths, outcome.project.path])
   }
   await reload()
-  await refreshRunning()
+  await refreshInfos()
   return outcome.project
 }
 
@@ -99,13 +114,13 @@ async function updateMeta(path: string, patch: { name?: string; description?: st
   await reload()
 }
 
-/** 启动项目配套（main 单点：开 workspace 窗 + 起配套；重复启动 = 聚焦）。 */
-async function launch(path: string): Promise<void> {
+/** 启动项目配套（main 单点）：mode=window 确保配套+窗（重复 = 聚焦/挂窗升级）；mode=silent 只确保配套。 */
+async function launch(path: string, mode: LaunchMode): Promise<void> {
   const row = rows.value.find((r) => r.path === path)
   if (row !== undefined) row.launching = true
   try {
-    await callShell(window.shell.appLaunchProject(path))
-    await refreshRunning()
+    await callShell(window.shell.appLaunchProject(path, mode))
+    await refreshInfos()
     listError.value = null
   } catch (e) {
     if (isShellError(e)) listError.value = e
@@ -115,19 +130,32 @@ async function launch(path: string): Promise<void> {
   }
 }
 
+/** 停止项目配套（全套终止；窗开着则一并关闭），随后收敛运行信息。 */
+async function stop(path: string): Promise<void> {
+  await callShell(window.shell.appStopProject(path))
+  await refreshInfos()
+}
+
+/** 打开 workspace 窗（静默会话 = 挂窗升级；已有窗 = 聚焦；未运行 = 等价正常启动）。 */
+function openWindow(path: string): Promise<void> {
+  return launch(path, 'window')
+}
+
 export function useLauncher() {
   return {
     rows,
-    runningIds,
+    infos,
     listError,
     booting,
     reload,
-    refreshRunning,
+    refreshInfos,
     addDiscovered,
     addPathToList,
     removeFromList,
     updateMeta,
-    launch
+    launch,
+    stop,
+    openWindow
   }
 }
 

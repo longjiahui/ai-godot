@@ -1,0 +1,8 @@
+[project]
+name = "anfogame-sand3d"
+version = "0.1.0"
+description = "sand3d runner 运行环境（gateway 有界子进程执行，不发布）"
+# bpy 每个 Python 线一条 wheel：3.13 → bpy 5.2 LTS（3.11 → 4.5，3.12 无 wheel）。
+# 统一锁 3.13 线；uv.lock 是依赖版本 SSOT，升级 sand3d 时同步更新 vendored docs/。
+requires-python = "==3.13.*"
+dependencies = ["sand3d==1.7.*"]

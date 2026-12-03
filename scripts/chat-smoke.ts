@@ -90,11 +90,13 @@ await svc.send('请调用 echo 工具一次，text 参数传 hello-anfogame，�
   console.log('[A PASS] 真实请求 + echo 工具调用 + 流式文本 + completed 终态')
 }
 
-// 场景 B：abort 传播（发出即中止）
+// 场景 B：abort 传播（发出即中止）。abort 自多会话并行改造起按 threadId 定向；
+// 本脚本为 P0-2 历史冒烟（send 需真实 gateway sidecar，已不能独立跑通），仅按新签名机械对齐——
+// abort 目标 threadId 不存在时为无害 no-op（多会话并行语义）。
 console.log('=== B: abort run ===')
 events.length = 0
 const pending = svc.send('请写一篇 800 字的散文。', record.id, smokeModel)
-svc.abort()
+svc.abort('chat-smoke-thread')
 await pending
 {
   const finished = events.find((e): e is Extract<ChatEvent, { type: 'run-finished' }> => e.type === 'run-finished')

@@ -4,8 +4,20 @@
  */
 
 import type { Runtime } from '../runtime'
-import { TOOL_DESCRIPTIONS, editorCallArgs, emptyArgs, type EditorCallArgs } from './schemas'
+import { ErrorCode } from '../errors'
+import {
+  EDITOR_DOCS_TOPIC_SUMMARIES,
+  EDITOR_DOCS_TOPICS,
+  TOOL_DESCRIPTIONS,
+  editorCallArgs,
+  editorDocsArgs,
+  emptyArgs,
+  type EditorCallArgs,
+  type EditorDocsArgs,
+  type EditorDocsTopic
+} from './schemas'
 import type { ToolRegistry } from './registry'
+import { readVendoredDoc } from './vendored-doc'
 
 /**
  * 长耗时（deferred）命令的响应腿超时表：取上游插件侧 deferred 预算加裕量
@@ -26,6 +38,19 @@ const TIMEOUT_MS_BY_COMMAND: Readonly<Record<string, number>> = {
   check_client_status: 40_000,
   scan_filesystem: 40_000,
   run_tests: 320_000
+}
+
+/**
+ * editor_docs topic → vendor/godot-ai/docs 相对路径（映射写死，无用户可控路径成分）。
+ * curated 投影：升级 vendored godot-ai 版本时核对上游篇目增删，与 schemas.ts 篇目表同步。
+ */
+const DOC_BY_TOPIC: Readonly<Record<Exclude<EditorDocsTopic, 'index'>, string>> = {
+  tools: 'TOOLS.md',
+  'tool-surface': 'tool-surface.md',
+  testing: 'testing.md',
+  'animation-recipes': 'animation-recipes.md',
+  shader: 'shader-authoring.md',
+  'visual-shader': 'visual-shader-authoring.md'
 }
 
 export function registerEditorTools(registry: ToolRegistry, runtime: Runtime): void {
@@ -64,6 +89,31 @@ export function registerEditorTools(registry: ToolRegistry, runtime: Runtime): v
     async run(_ctx, args: EditorCallArgs) {
       const timeoutMs = args.timeoutMs ?? TIMEOUT_MS_BY_COMMAND[args.command]
       return runtime.supervisor.call(args.command, args.params ?? {}, timeoutMs)
+    }
+  })
+
+  registry.register({
+    name: 'editor_docs',
+    description: TOOL_DESCRIPTIONS.editor_docs,
+    inputSchema: editorDocsArgs,
+    async run(ctx, args: EditorDocsArgs) {
+      // index 走静态清单（topic 语义 SSOT = schemas.ts EDITOR_DOCS_TOPIC_SUMMARIES），不动态扫目录
+      if (args.topic === 'index') {
+        return {
+          topic: 'index',
+          topics: EDITOR_DOCS_TOPICS.filter((t) => t !== 'index').map((t) => ({
+            topic: t,
+            summary: EDITOR_DOCS_TOPIC_SUMMARIES[t]
+          }))
+        }
+      }
+      const doc = readVendoredDoc({
+        docsRoot: ctx.cfg.vendorDocsDir,
+        rel: DOC_BY_TOPIC[args.topic],
+        errorCode: ErrorCode.EditorDocsMissing,
+        missingLabel: 'godot-ai vendored 文档缺失'
+      })
+      return { topic: args.topic, path: doc.rel, content: doc.content, truncated: doc.truncated }
     }
   })
 }

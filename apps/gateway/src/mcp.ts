@@ -1,16 +1,16 @@
 /**
  * MCP stdio 入口：外部编码 agent 的聚合工具面（PLAN「TS MCP 面 / 聚合 MCP」）。
- * 工具目录与 HTTP 面同源（registry SSOT）；连接级 session 记账（G3）。
+ * 工具目录与调用管线 = mcp-server.ts 工厂（stdio / HTTP /mcp 三面同源 SSOT）；
+ * 连接级 session 记账（G3）。
  * MCP 模式同样监听插件发现 HTTP 端口（serveGatewayHttp）：editor_start 后插件
  * 探活 /godot-ai/status 才拨 WS，不开会被插件误判端口被占（M2 实测教训）。
  * 前代教训：stdin EOF 后必须显式 shutdown（fs.watch 句柄会阻止自然退出）。
  */
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { serveGatewayHttp } from './http/server'
 import { buildRuntime } from './runtime'
+import { createMcpServer } from './mcp-server'
 import { logger } from './logger'
 
 const runtime = buildRuntime()
@@ -18,22 +18,7 @@ const httpServer = serveGatewayHttp(runtime)
 const sessionId = runtime.beginSession('mcp-stdio', null)
 logger.info('mcp stdio session started', { sessionId })
 
-const server = new Server({ name: 'anfogame-gateway', version: '0.1.0' }, { capabilities: { tools: {} } })
-
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return { tools: runtime.registry.list() }
-})
-
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params
-  const rec = await runtime.registry.execute(runtime.toolContext(sessionId, 'mcp-stdio'), name, args)
-  // 与 HTTP 面同信封：{c:0,data} | {c:<code>,message}；失败另置 MCP isError
-  const payload = rec.ok ? { c: 0, data: rec.data } : { c: rec.errorCode ?? 'E_INTERNAL', message: rec.errorMessage ?? 'unknown' }
-  return {
-    content: [{ type: 'text', text: JSON.stringify(payload) }],
-    isError: !rec.ok
-  }
-})
+const server = createMcpServer(runtime, 'mcp-stdio', sessionId)
 
 async function main(): Promise<void> {
   await server.connect(new StdioServerTransport())

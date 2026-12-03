@@ -33,6 +33,10 @@ describe('projectAgentEvent', () => {
     })
   })
 
+  it('tool-call-delta → tool-call-preparing（参数流式生成信号，无负载）', () => {
+    expect(projectAgentEvent(ev({ type: 'tool-call-delta', iteration: 1 }))).toEqual({ type: 'tool-call-preparing' })
+  })
+
   it('tool-started → tool-call（id/名称/入参）', () => {
     expect(
       projectAgentEvent(ev({ type: 'tool-started', iteration: 1, toolCall: { type: 'tool-call', toolCallId: 'c1', toolName: 'echo', input: { text: 'x' } } }))

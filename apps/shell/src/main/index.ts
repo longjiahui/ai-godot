@@ -6,6 +6,7 @@ import { ServiceError } from './errors'
 import { pickDirectory } from './dialogs'
 import { CompanionRegistry } from './companion'
 import { readProjectTree } from './fs/tree'
+import { readProjectFile } from './fs/read'
 import type { PlayTarget } from './win32/embed'
 import {
   createProjectFromTemplate,
@@ -25,6 +26,8 @@ import {
   isConnectorSavePayload,
   isDialogPickDirectoryPayload,
   isEmbedPayload,
+  isFsReadPayload,
+  isLaunchProjectPayload,
   isMcpConfigGetPayload,
   isMcpServerDeletePayload,
   isMcpServerSavePayload,
@@ -96,7 +99,7 @@ app.whenReady().then(() => {
     { workerDir: path.join(__dirname) },
     {
       onStatus: (status) => {
-        // 广播全部窗口（所属 workspace 消费自己的；manager 可后续消费运行态）
+        // 广播全部窗口（workspace 消费自己的 error 横幅；launcher 作失效信号重拉 companion-list）
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send(IPC.companionStatus, status)
         }
@@ -143,17 +146,22 @@ app.whenReady().then(() => {
   /* ----------------------- 应用（窗口流转） ----------------------- */
 
   handle(IPC.appLaunchProject, async (payload: unknown) => {
-    if (!isPathRefPayload(payload)) throw new ServiceError('E_APP_BAD_PAYLOAD', 'app:launch-project 载荷形状非法')
+    if (!isLaunchProjectPayload(payload)) throw new ServiceError('E_APP_BAD_PAYLOAD', 'app:launch-project 载荷形状非法')
     if (companion === null) throw new ServiceError('E_INTERNAL', 'companion 未初始化')
     const meta = readProjectMeta(payload.path)
     if (meta === null) throw new ServiceError('E_PROJECT_INVALID', `项目未登记（缺 .anfogame/project.json）: ${payload.path}`)
-    await companion.launch(
-      { projectId: meta.id, projectPath: meta.path, projectName: meta.name },
-      (projectId) => createWindow('workspace', { projectId })
-    )
+    await companion.launch({ projectId: meta.id, projectPath: meta.path, projectName: meta.name, mode: payload.mode })
     return meta
   })
-  handle(IPC.appRunningProjects, () => companion?.runningProjectIds() ?? [])
+  handle(IPC.appStopProject, (payload: unknown) => {
+    if (!isPathRefPayload(payload)) throw new ServiceError('E_APP_BAD_PAYLOAD', 'app:stop-project 载荷形状非法')
+    if (companion === null) throw new ServiceError('E_INTERNAL', 'companion 未初始化')
+    const meta = readProjectMeta(payload.path)
+    if (meta === null) throw new ServiceError('E_PROJECT_INVALID', `项目未登记（缺 .anfogame/project.json）: ${payload.path}`)
+    companion.stop(meta.id)
+    return null
+  })
+  handle(IPC.appCompanionList, () => companion?.listInfo() ?? [])
   handleWithSender(IPC.appCompanionStatusOf, (_payload, event) => {
     // 状态查询 best-effort：sender 非 workspace 窗 / 配套未建 → null（不抛业务错误）
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -174,8 +182,9 @@ app.whenReady().then(() => {
     if (!isChatSendPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:send 载荷形状非法')
     return sessionOf(event).chat.send(payload.text, payload.connectorId, payload.modelId, payload.images)
   })
-  handleWithSender(IPC.chatAbort, (_payload, event) => {
-    sessionOf(event).chat.abort()
+  handleWithSender(IPC.chatAbort, (payload, event) => {
+    if (!isThreadRefPayload(payload)) throw new ServiceError('E_CHAT_BAD_PAYLOAD', 'chat:abort 载荷形状非法')
+    sessionOf(event).chat.abort(payload.threadId)
     return null
   })
   handleWithSender(IPC.chatThreadsList, (_payload, event) => sessionOf(event).chat.listThreads())
@@ -252,6 +261,12 @@ app.whenReady().then(() => {
     // 树装载即确保 watch 在位（懒建；变更合并去抖后按窗推送 fs-changed）
     session.ensureFsWatch()
     return readProjectTree(session.projectPath)
+  })
+  handleWithSender(IPC.fsRead, (payload, event) => {
+    if (!isFsReadPayload(payload)) throw new ServiceError('E_FS_BAD_PAYLOAD', 'fs:read 载荷形状非法')
+    const session = sessionOf(event)
+    // 路径监禁单点在 readProjectFile（root = 本窗项目目录，与 fs:tree 同源）
+    return readProjectFile(session.projectPath, payload.path)
   })
 
   // 跟随矩形上报流：传输端时序门（streamId+seq 单调，乱序/重放丢弃）——按 sender 路由到所属会话

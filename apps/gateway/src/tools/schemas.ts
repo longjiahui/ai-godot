@@ -18,7 +18,10 @@ export const TOOL_NAMES = [
   'editor_start',
   'editor_stop',
   'editor_status',
-  'editor_call'
+  'editor_call',
+  'editor_docs',
+  'sand3d_run',
+  'sand3d_docs'
 ] as const
 
 export type ToolName = (typeof TOOL_NAMES)[number]
@@ -38,6 +41,63 @@ export const emptyArgs = z.object({}).strict()
 
 const COMMAND_RE = /^[a-z][a-z0-9_]*$/
 
+/** 项目内相对路径（正斜杠语义；拒绝对路径与 .. 段——越界由 jail 单点再验）。 */
+const REL_PATH_RE = /^(?!\/)[^:\\]*$/ // 粗校验：不含反斜杠/盘符/前导斜杠；`..` 段在 jail 层拒
+
+const SAND3D_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/
+
+export const sand3dRunArgs = z
+  .object({
+    name: z
+      .string()
+      .regex(SAND3D_NAME_RE, 'name 必须匹配 [a-z][a-z0-9_-]*')
+      .describe('基名：assembly 名与文件名（<dir>/<name>.py、<dir>/<name>.glb、预览 <name>.png）'),
+    program: z
+      .string()
+      .min(1)
+      .max(200_000)
+      .optional()
+      .describe('完整 s3d 程序源码（须定义顶层 def build(): 并 return s3d 根对象；与 programPath 二选一）'),
+    programPath: z
+      .string()
+      .min(1)
+      .max(240)
+      .regex(REL_PATH_RE, '必须是项目内相对路径')
+      .optional()
+      .describe('重跑已落盘程序（相对项目根，如 assets/3d/robot.py；与 program 二选一）'),
+    dir: z
+      .string()
+      .min(1)
+      .max(240)
+      .regex(REL_PATH_RE, '必须是项目内相对路径')
+      .optional()
+      .describe('落盘目录（相对项目根，默认 assets/3d）'),
+    formats: z
+      .array(z.enum(['glb', 'obj', 'stl']))
+      .min(1)
+      .max(3)
+      .optional()
+      .describe('导出格式（默认 ["glb"]）'),
+    render: z.boolean().optional().describe('渲染预览 PNG（默认 true，落 .anfogame/sand3d/<name>.png）')
+  })
+  .strict()
+  .refine((a) => (a.program !== undefined) !== (a.programPath !== undefined), {
+    message: 'program 与 programPath 必须二选一'
+  })
+
+export const sand3dDocsArgs = z
+  .object({
+    topic: z
+      .enum(['api', 'guidelines', 'guides'])
+      .describe('api=全部动词签名与词汇规则；guidelines=多部件组装八规则；guides=技巧篇目（配 guide 读单篇，缺省读索引）'),
+    guide: z
+      .string()
+      .max(64)
+      .regex(/^[a-z0-9][a-z0-9-]*$/, 'guide 必须匹配篇目名（小写字母/数字/连字符）')
+      .optional()
+      .describe('guides 单篇篇目名（索引见 topic=guides）')
+  })
+  .strict()
 export const editorCallArgs = z
   .object({
     command: z.string().min(1).max(64).regex(COMMAND_RE, '命令必须是 snake_case').describe('插件命令名（snake_case）'),
@@ -52,13 +112,53 @@ export const editorCallArgs = z
   })
   .strict()
 
+/**
+ * editor_docs 篇目面 = curated 投影：topic 清单与一句话用途（schema describe / 工具 description /
+ * editor.ts index 分支三方共用本表，杜绝话题语义多处手写）；topic→文件映射写死在 editor.ts，
+ * 无路径参数、零穿越面。升级 vendored godot-ai 版本时需核对上游篇目增删并同步此处。
+ */
+export const EDITOR_DOCS_TOPICS = [
+  'index',
+  'tools',
+  'tool-surface',
+  'testing',
+  'animation-recipes',
+  'shader',
+  'visual-shader'
+] as const
+
+export type EditorDocsTopic = (typeof EDITOR_DOCS_TOPICS)[number]
+
+export const EDITOR_DOCS_TOPIC_SUMMARIES: Readonly<Record<EditorDocsTopic, string>> = {
+  index: '篇目清单',
+  tools: '全部命令清单与用法（TOOLS.md，约 13k tokens，首次用 editor_call 前建议读）',
+  'tool-surface': 'MCP 工具名与 WS 插件命令名映射规则（batch_execute 内用插件命令名）',
+  testing: '测试套件编写指南与 McpTestSuite API',
+  'animation-recipes': '动画配方（bounce/orbit/sweep/drift 关键帧技法）',
+  shader: '原始 .gdshader 着色器编写（material_manage op 表）',
+  'visual-shader': '可视化着色器编写'
+}
+
+const EDITOR_DOCS_TOPIC_LIST = Object.entries(EDITOR_DOCS_TOPIC_SUMMARIES)
+  .map(([t, s]) => `${t}=${s}`)
+  .join('；')
+
+export const editorDocsArgs = z
+  .object({
+    topic: z.enum(EDITOR_DOCS_TOPICS).describe(EDITOR_DOCS_TOPIC_LIST)
+  })
+  .strict()
+
 /** 名称 → schema 映射（registry 注册与契约测试共用）。 */
 export const TOOL_SCHEMAS: Readonly<Record<ToolName, z.ZodType>> = {
   test_run: testRunArgs,
   editor_start: emptyArgs,
   editor_stop: emptyArgs,
   editor_status: emptyArgs,
-  editor_call: editorCallArgs
+  editor_call: editorCallArgs,
+  editor_docs: editorDocsArgs,
+  sand3d_run: sand3dRunArgs,
+  sand3d_docs: sand3dDocsArgs
 }
 
 /** 名称 → 描述（MCP tools/list、HTTP /tools 与壳侧 createTool 共用的契约面）。 */
@@ -70,8 +170,18 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   editor_stop: '停止当前被看护的 headless 编辑器（按显式 PID 终止并连带其子进程树，R6）。',
   editor_status: '查询看护状态：编辑器进程 / godot-ai 会话（握手、readiness、编辑器 pid）。',
   editor_call:
-    '向被看护编辑器的 godot-ai 会话发送一条插件命令（snake_case，如 get_editor_state / create_scene / save_scene / run_tests / run_project / stop_project）。op 契约以上游 docs/TOOLS.md 为准；headless 下截图类产空图。返回上游信封 data 与 readiness。响应腿超时按命令超时表（长耗时命令已内置），可用 timeoutMs 覆盖。'
+    '向被看护编辑器的 godot-ai 会话发送一条插件命令（snake_case，如 get_editor_state / create_scene / save_scene / run_tests / run_project / stop_project）。op 契约以上游 docs/TOOLS.md 为准；headless 下截图类产空图。返回上游信封 data 与 readiness。响应腿超时按命令超时表（长耗时命令已内置），可用 timeoutMs 覆盖。',
+  editor_docs:
+    '按需读取 vendored godot-ai 上游文档（命令契约权威，与 vendored 插件同源同版本，不依赖编辑器运行）。' +
+    EDITOR_DOCS_TOPIC_LIST + '。',
+  sand3d_run:
+    '用 sand3d 写 3D 模型并导出到当前项目（GLB 等），程序源码落盘为 SSOT。program 须为完整 Python 源码：文件内 import sand3d as s3d；定义顶层 def build(): 并 return 根对象（s3d.assembly/group/部件）；单位毫米；先 plan 后 parts，部件/棱面按名引用，禁手算坐标。迭代改模型：外部改文件后传 programPath 重跑（省 token），或整体重传 program。成功返回 programPath/exports[{format,path,bytes}]/preview（PNG，人工与多模态自检用）；GLB 落盘后经 editor_call 触发 filesystem scan/reimport 导入 Godot。程序抛错 → E_SAND3D_PROGRAM_FAILED（含 traceback 尾部，修正后重跑）；环境未就绪 → E_SAND3D_ENV_MISSING（先 pnpm sand3d:setup）。写程序前建议 sand3d_docs 读 api。',
+  sand3d_docs:
+    '按需读取 vendored 的 sand3d 官方文档：topic=api 全部动词签名与词汇规则（约 11k tokens，写复杂程序/组装前读）；topic=guidelines 多部件组装八规则（约 5k tokens）；topic=guides 技巧篇目索引（水/火/树/地形/玻璃/有机形态等，缺省 guide 读索引），guide=<篇目名> 读单篇（100-700 tokens）。'
 }
 
 export type TestRunArgs = z.infer<typeof testRunArgs>
 export type EditorCallArgs = z.infer<typeof editorCallArgs>
+export type EditorDocsArgs = z.infer<typeof editorDocsArgs>
+export type Sand3dRunArgs = z.infer<typeof sand3dRunArgs>
+export type Sand3dDocsArgs = z.infer<typeof sand3dDocsArgs>

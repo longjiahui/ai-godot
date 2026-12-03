@@ -37,11 +37,11 @@ import {
   type DialogExposed
 } from '@anfo/vite-dialogs-plugin/runtime'
 import { callShell, ShellError } from '@/lib/shell'
+import { Input } from '@/components/anfo'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
 const props = defineProps<ProjectDialogProps>()

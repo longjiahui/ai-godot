@@ -80,14 +80,15 @@ async function removeConnector(id: string): Promise<void> {
   await refresh()
 }
 
-/** 启用切换：按视图值反転落盘（更新路径显式带全量可变字段）。 */
+/** 启用切换：按视图值反转落盘（更新路径显式带全量可变字段）。 */
 async function toggleEnabled(view: ConnectorView): Promise<void> {
   await callShell(
     window.shell.chatConnectorSave({
       id: view.id,
       name: view.name,
       providerId: view.providerId,
-      customModels: view.models, // 视图面是有效集；customModels 增量由 main 落盘时按 provider 目录差集计算
+      // IPC 克隆边界：view.models 是 ref 深代理（Proxy），不可结构化克隆——须拷纯数组
+      customModels: [...view.models],
       baseUrl: view.baseUrl,
       enabled: !view.enabled
     })

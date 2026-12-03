@@ -3,7 +3,7 @@
  * 链路：launcher（清单先备份清洗 → 预种 → 显式 reload——launcher 行只在挂载期读 localStorage，
  * seed 后必须重载——→ 行渲染）→ 启动项目（workspace 窗，配套后台加载）→ 新建 draft 会话 →
  * composer 发送 → IPC chat:send → main mock 事件流（threadId 附加）→ 投影折叠 → 流式渲染 + 工具卡 +
- * abort 收敛 + 首条消息标题落定。
+ * abort 收敛 + 首条消息标题落定 + 多会话并行（双会话同时 run：双指示、threadId 分流不串台、定向 abort）。
  *
  * 生命周期自治：spawn Electron（ANFOGAME_CHAT_MODE=mock）→ taskkill 按 PID 树杀（R6）；
  * 清单备份还原（不污染真实清单）+ 夹具目录 finally 必清理。
@@ -150,7 +150,100 @@ async function main() {
     const rowText = await evaluate(`document.querySelector('[data-testid="session-row"]')?.textContent ?? ''`)
     report('首条消息标题自动改写（≤24 字）', rowText.includes('验证链路消息'), String(rowText).slice(0, 40))
 
-    // 6. 清单还原（清洗后的真实列表，不含冒烟夹具）
+    // 6. 多会话并行：会话甲运行中新建会话乙并发送 → 双指示互现、事件不串台 → abort 乙、甲自然收敛
+    //    （旧实现：运行中新建会话/发送被 E_CHAT_RUNNING 拒绝——本节即该回归的活体断言）
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="composer-input"]')
+      input.focus()
+      input.value = '并行会话甲的专属文本'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`)
+    await evaluate(`document.querySelector('[data-testid="composer-send"]').click()`)
+    await waitFor(
+      '会话甲运行态（停止钮 + 单运行指示）',
+      `(() => {
+        const running = document.querySelectorAll('[data-testid="session-running"]')
+        return document.querySelector('[data-testid="composer-cancel"]') !== null && running.length === 1 ? true : null
+      })()`,
+      10000
+    )
+    report('会话甲进入运行态（composer-cancel + 单运行指示）', true)
+
+    await evaluate(`document.querySelector('[data-testid="session-new"]').click()`)
+    await waitFor(
+      '运行中新建会话乙 draft 选中（放行）',
+      `(() => {
+        const rows = [...document.querySelectorAll('[data-testid="session-row"]')]
+        const cur = rows.find((r) => r.getAttribute('aria-current') === 'true')
+        return cur !== null && cur.textContent.includes('新会话') && rows.length === 2 ? true : null
+      })()`,
+      10000
+    )
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="composer-input"]')
+      input.focus()
+      input.value = '并行会话乙的专属文本'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`)
+    await evaluate(`document.querySelector('[data-testid="composer-send"]').click()`)
+    await waitFor(
+      '双会话同时运行（运行指示 ×2）',
+      `document.querySelectorAll('[data-testid="session-running"]').length === 2 ? true : null`,
+      10000
+    )
+    report('运行中新建会话乙并发送（两会话并行 run）', true)
+
+    const bStage = await evaluate(
+      `(() => {
+        const t = document.body.innerText
+        return t.includes('并行会话乙的专属文本') && !t.includes('并行会话甲的专属文本')
+      })()`
+    )
+    report('乙舞台无甲内容（threadId 分流不串台）', bStage === true)
+
+    // 切回甲续流验证（abort 定向 = 停当前选中会话，故先切回甲看一眼再切乙中止）
+    await evaluate(`(() => {
+      const rows = [...document.querySelectorAll('[data-testid="session-row"]')]
+      const hit = rows.find((r) => r.textContent.includes('验证链路消息'))
+      hit.click()
+      return true
+    })()`)
+    await waitFor('切回甲（在途 run 续流，停止钮在）', `document.querySelector('[data-testid="composer-cancel"]') !== null ? true : null`, 10000)
+    // mock 边界（DESIGN §8.2）：mock 无活投影，切走后不回放前半段——切回甲的断言 = 无乙内容（分流）
+    // + 续流继续积累（停止钮仍在即 run 归属正确）；agent 模式的活投影回放由 selectThread/resumeLiveRun 机制承担
+    const aStage = await evaluate(
+      `(() => {
+        const t = document.body.innerText
+        return !t.includes('并行会话乙的专属文本')
+      })()`
+    )
+    report('切回甲：舞台无乙内容（续流游标按 threadId 重对齐）', aStage === true)
+
+    await evaluate(`(() => {
+      const rows = [...document.querySelectorAll('[data-testid="session-row"]')]
+      const hit = rows.find((r) => r.textContent.includes('新会话') || r.textContent.includes('并行会话乙'))
+      hit.click()
+      return true
+    })()`)
+    await waitFor('切到乙（停止钮可用）', `(() => {
+      const b = document.querySelector('[data-testid="composer-cancel"]')
+      return b !== null && !b.disabled ? true : null
+    })()`, 10000)
+    await evaluate(`document.querySelector('[data-testid="composer-cancel"]').click()`)
+    await waitFor('乙 abort 收敛（切回发送态）', `document.querySelector('[data-testid="composer-send"]') !== null`, 15000)
+    await waitFor(
+      '并行剧本全收敛（指示清零 + 无错误条）',
+      `(() => {
+        const noErr = document.querySelector('[data-testid="stage-send-error"]') === null && document.querySelector('[data-testid="sidebar-error"]') === null
+        return noErr && document.querySelectorAll('[data-testid="session-running"]').length === 0
+      })()`,
+      20000
+    )
+    report('并行收敛：乙 aborted、甲自然完成、指示清零', true)
+
+    // 7. 清单还原（清洗后的真实列表，不含冒烟夹具）
     await evaluate(`localStorage.setItem('anfogame.project-paths', ${JSON.stringify(savedListJson)})`)
 
     exitCode = results.every((r) => r.pass) ? 0 : 1

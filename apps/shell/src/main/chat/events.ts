@@ -45,6 +45,9 @@ export function projectAgentEvent(ev: AgentRuntimeEvent): ProjectedChatEvent | n
       return { type: 'run-started' }
     case 'assistant-reasoning-delta':
       return { type: 'reasoning-delta', text: ev.text }
+    // 模型正在流式生成工具入参（无负载纯信号；IPC 边沿抑制在 ChatService emit 单点）
+    case 'tool-call-delta':
+      return { type: 'tool-call-preparing' }
     case 'assistant-text-delta':
       return { type: 'text-delta', text: ev.text }
     case 'tool-started':

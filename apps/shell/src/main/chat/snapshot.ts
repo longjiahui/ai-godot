@@ -62,6 +62,21 @@ export function extractSnapshotMessages(snapshot: unknown): AgentMessage[] {
   })
 }
 
+/**
+ * 快照 lastError 提取（「该会话上次 run 失败及原因」的持久 SSOT）。
+ * SDK 实证语义（gateway.db 三快照对照）：失败 run → status='failed' + lastError 为非空 string
+ * （如供应商配额错误 2056）；成功 run → lastError 键不存在；中止 run → status='aborted'。
+ * 仅 failed + string 才返回，abort/成功/malformed 一律 null——中止是用户主动行为，不当错误展示。
+ * selectThread 载荷消费：renderer 跨切会话/刷新恢复错误横幅（投影状态机在 run-started 清空实时面）。
+ */
+export function snapshotLastError(snapshot: unknown): string | null {
+  if (typeof snapshot !== 'object' || snapshot === null) return null
+  const rec = snapshot as Record<string, unknown>
+  if (rec['status'] !== 'failed') return null
+  const err = rec['lastError']
+  return typeof err === 'string' && err !== '' ? err : null
+}
+
 /** 快照消息 metadata.imageNames 提取（string[] 收窄；缺失/形态非法 → 空数组）。 */
 function imageNamesOf(m: AgentMessage): string[] {
   const meta: unknown = m.metadata
@@ -80,16 +95,19 @@ function imageMimeOf(image: string, declared: string | undefined): ChatImageMime
 }
 
 export function projectSnapshotMessages(messages: readonly AgentMessage[]): ChatMessage[] {
+  // 第一遍全量收集 tool-result：快照形态里 result 在相邻 role=tool 消息（与本消息无关），
+  // 收集范围限「本消息内」会漏掉全部结果 → 历史装载的工具卡恒 running 且无输出（实测教训）
+  const results = new Map<string, { output: unknown; isError: boolean }>()
+  for (const m of messages) {
+    for (const p of m.content) {
+      if (p.type === 'tool-result') results.set(p.toolCallId, { output: p.output, isError: p.isError === true })
+    }
+  }
   const out: ChatMessage[] = []
   for (const m of messages) {
     // role=tool（宿主注入类）不直接渲染；role=user 的宿主注入消息（hook_context 等）同样不渲染
     if (m.role !== 'user' && m.role !== 'assistant') continue
     if (isHostInjectedUserMessage(m)) continue
-    // 先收集本消息内全部 tool-result（与 tool-call 同消息或相邻消息合并）
-    const results = new Map<string, { output: unknown; isError: boolean }>()
-    for (const p of m.content) {
-      if (p.type === 'tool-result') results.set(p.toolCallId, { output: p.output, isError: p.isError === true })
-    }
     // 附件名按本消息 image part 顺序对齐（send 构造时 metadata.imageNames 同序写入）
     const imageNames = imageNamesOf(m)
     let imageIdx = 0
@@ -132,7 +150,18 @@ export function projectSnapshotMessages(messages: readonly AgentMessage[]): Chat
       }
       // file / media / tool-result：不投影（result 已并入 tool-call 展示；media 为模型生成媒体，另链路）
     }
-    if (parts.length > 0) out.push({ id: m.id, role: m.role, parts })
+    if (parts.length === 0) continue
+    // 视觉连续合并：快照把一轮 think-act 拆为多条 assistant 消息（「无思考、纯工具」续条常见），
+    // 相邻消息间「尾工具 ↔ 头工具」在 UI 上视觉连续——不合并会被消息边界切割工具分组
+    // （分组语义 = 消息内连续 tool-call 段，见 MessageToolCallGroup）。user 消息天然断开。
+    const last = out[out.length - 1]
+    const firstType = parts[0]?.type
+    const lastType = last !== undefined ? last.parts[last.parts.length - 1]?.type : undefined
+    if (last !== undefined && last.role === 'assistant' && m.role === 'assistant' && firstType === 'tool-call' && lastType === 'tool-call') {
+      last.parts.push(...parts)
+      continue
+    }
+    out.push({ id: m.id, role: m.role, parts })
   }
   return out
 }

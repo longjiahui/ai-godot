@@ -2,23 +2,40 @@
 /**
  * manager 页（应用启动首屏）：项目发现/CRUD/启动入口。
  * 注册表 = localStorage 路径列表 + 逐行 project.json 元数据（磁盘事实源，失同步以磁盘为准）。
- * 「移除出列表」即归档（目录与数据不动）；启动 = app:launch-project（开 workspace 窗 + 起配套，
- * 同项目重复启动 = 聚焦已有窗）；本窗关闭 = 退出整个程序。
+ * 「移除出列表」即归档（目录与数据不动）；启动三态 = 默认（分体按钮：启动 + 下拉静默启动）/
+ * 启动中（loading）/ 已启动（停止语义 + 打开窗口 + 地址行信息块「地址行即状态」）。
+ * 运行信息单源 = main app:companion-list（useLauncher infos），广播 app:companion-status 作失效信号。
+ * 本窗关闭 = 退出整个程序（含全部配套，R6）。
  */
-import { computed, onMounted, ref } from 'vue'
-import { FolderOpen, LoaderCircle, Pencil, Play, Plus, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  AppWindow,
+  Check,
+  ChevronDown,
+  Copy,
+  FolderOpen,
+  LoaderCircle,
+  Pencil,
+  Play,
+  Plus,
+  Square,
+  Trash2
+} from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
 import { Scroll } from '@/components/anfo'
 import { isShellError } from '@/lib/shell'
-import { rowErrorText, useLauncher, type LauncherRow } from '@/composables/useLauncher'
+import { infoOf, rowErrorText, rowPhase, tokenMask, useLauncher, type LauncherRow } from '@/composables/useLauncher'
+import type { CompanionRuntimeInfo } from '../../../shared/ipc'
 import type { ProjectDialogResult } from '@/dialogs/EditOrCreateProjectDialog.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
-const { rows, listError, booting, reload, refreshRunning, addDiscovered, addPathToList, removeFromList, launch } = useLauncher()
+const { rows, listError, booting, reload, refreshInfos, addDiscovered, addPathToList, removeFromList, launch, stop, openWindow } =
+  useLauncher()
 
 const busy = ref(false)
 const actionError = ref<string | null>(null)
@@ -28,6 +45,50 @@ const hasRows = computed(() => rows.value.length > 0)
 function titleOf(row: LauncherRow): string {
   return row.meta?.name ?? row.path
 }
+
+/** 地址行状态（方案 A「地址行即状态」）：mcp 行随 gateway（挂在 HTTP 端口下）。 */
+type LineState = 'starting' | 'ready' | 'error'
+interface InfoLine {
+  key: string
+  label: string
+  value: string
+  state: LineState
+  copy: string
+}
+
+function infoLinesOf(info: CompanionRuntimeInfo): InfoLine[] {
+  return [
+    { key: 'gateway', label: 'gateway', value: info.addresses.httpUrl, state: info.gateway, copy: info.addresses.httpUrl },
+    { key: 'editor', label: 'editor', value: info.addresses.wsUrl, state: info.editor, copy: info.addresses.wsUrl },
+    { key: 'mcp', label: 'mcp', value: info.addresses.mcpUrl, state: info.gateway, copy: info.addresses.mcpUrl }
+  ]
+}
+
+function badgeOf(info: CompanionRuntimeInfo): { label: string; class: string } {
+  if (info.gateway === 'error' || info.editor === 'error') return { label: '异常', class: 'bg-destructive/15 text-destructive' }
+  if (info.gateway !== 'ready' || info.editor !== 'ready') return { label: '启动中', class: 'bg-muted text-muted-foreground' }
+  return { label: '已启动', class: 'bg-primary/15 text-primary' }
+}
+
+/* ----------------------------- 复制（地址/token 一键复制；1.2s 反馈） ----------------------------- */
+
+const copiedKey = ref<string | null>(null)
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyText(key: string, text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedKey.value = key
+    if (copiedTimer !== null) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedKey.value = null
+    }, 1200)
+  } catch {
+    actionError.value = '复制失败：剪贴板不可用'
+  }
+}
+
+/* ----------------------------- 对话框与动作 ----------------------------- */
 
 async function openCreate(): Promise<void> {
   const result = await dialogs.EditOrCreateProjectDialog({})
@@ -99,19 +160,57 @@ async function openAdd(): Promise<void> {
   }
 }
 
-async function start(row: LauncherRow): Promise<void> {
-  if (row.meta === null || row.launching || row.running) return
+/** 启动（mode=window 正常启动开窗；mode=silent 静默启动原地拉起配套不开窗）。 */
+async function start(row: LauncherRow, mode: 'window' | 'silent'): Promise<void> {
+  if (row.meta === null || rowPhase(row) !== 'idle') return
   actionError.value = null
   try {
-    await launch(row.path)
+    await launch(row.path, mode)
   } catch (e) {
     actionError.value = isShellError(e) ? `${e.code}: ${e.message}` : String(e)
   }
 }
 
+/** 停止配套（危险操作确认）：gateway/编辑器/试玩实例全套终止，窗口一并关闭。 */
+async function stopRow(row: LauncherRow): Promise<void> {
+  if (row.meta === null) return
+  actionError.value = null
+  const result = await dialogs.ConfirmDialog({
+    title: '停止项目配套',
+    message: `停止「${titleOf(row)}」的配套？gateway、headless 编辑器与试玩实例将全部终止，workspace 窗口一并关闭。`,
+    confirmLabel: '停止',
+    danger: true
+  })
+  if (!(result.type === 'resolve' && 'value' in result && result.value === true)) return
+  try {
+    await stop(row.path)
+  } catch (e) {
+    actionError.value = isShellError(e) ? `${e.code}: ${e.message}` : String(e)
+  }
+}
+
+/** 打开 workspace 窗（静默会话 = 挂窗升级；已有窗 = 聚焦；未运行 = 等价正常启动）。 */
+async function openWindowRow(row: LauncherRow): Promise<void> {
+  actionError.value = null
+  try {
+    await openWindow(row.path)
+  } catch (e) {
+    actionError.value = isShellError(e) ? `${e.code}: ${e.message}` : String(e)
+  }
+}
+
+let unsubStatus: (() => void) | null = null
+
 onMounted(() => {
   void reload()
-  void refreshRunning()
+  void refreshInfos()
+  // 广播 = 失效信号（main 状态单源变更即重拉清单；workspace 页同通道消费自己的 error 横幅）
+  unsubStatus = window.shell.onCompanionStatus(() => {
+    void refreshInfos()
+  })
+})
+onBeforeUnmount(() => {
+  unsubStatus?.()
 })
 </script>
 
@@ -174,8 +273,14 @@ onMounted(() => {
           <div class="min-w-0 flex-1">
             <div class="flex items-baseline gap-2">
               <span class="truncate text-[13px] font-semibold leading-5">{{ row.meta?.name ?? row.path }}</span>
-              <Badge v-if="row.running" class="flex-none bg-primary/15 px-1 text-[10px] leading-4 text-primary">
-                运行中
+              <!-- 运行态徽标：三态语义（启动中/已启动/异常），数据 = companion-list 单源 -->
+              <Badge
+                v-if="infoOf(row) !== null"
+                :class="badgeOf(infoOf(row)!).class"
+                class="flex-none px-1 text-[10px] leading-4"
+                data-testid="launcher-state"
+              >
+                {{ badgeOf(infoOf(row)!).label }}
               </Badge>
             </div>
             <p
@@ -188,55 +293,189 @@ onMounted(() => {
             <p v-if="rowErrorText(row) !== null" class="mt-1 text-[10px] leading-4 text-destructive">
               {{ rowErrorText(row) }}（可「移除出列表」后重新添加）
             </p>
+
+            <!-- 运行信息块（地址行即状态）：行 = 转圈(启动中)/圆点(就绪浮现地址)/红点+红文(异常)；各行尾复制 -->
+            <div
+              v-if="infoOf(row) !== null"
+              class="mt-2 flex flex-col gap-1 rounded-md border border-border/60 bg-background/40 px-2.5 py-2"
+              data-testid="launcher-info"
+            >
+              <div v-for="line in infoLinesOf(infoOf(row)!)" :key="line.key" class="flex items-center gap-1.5">
+                <LoaderCircle
+                  v-if="line.state === 'starting'"
+                  class="size-3 flex-none animate-spin motion-reduce:animate-none text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span
+                  v-else
+                  class="size-1.5 flex-none rounded-full"
+                  :class="line.state === 'error' ? 'bg-destructive' : 'bg-emerald-500'"
+                  aria-hidden="true"
+                />
+                <span class="flex-none text-[10px] uppercase tracking-wide" :class="line.state === 'error' ? 'text-destructive' : 'text-muted-foreground'">
+                  {{ line.label }}
+                </span>
+                <span class="truncate" :class="line.state === 'error' ? 'text-destructive' : 'text-foreground/90'">{{ line.value }}</span>
+                <button
+                  type="button"
+                  class="flex-none rounded-sm p-0.5 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+                  :aria-label="`复制 ${line.label} 地址`"
+                  @click="copyText(`${row.path}:${line.key}`, line.copy)"
+                >
+                  <Check v-if="copiedKey === `${row.path}:${line.key}`" class="size-3 text-emerald-500" />
+                  <Copy v-else class="size-3" />
+                </button>
+              </div>
+              <!-- token 行：掩码展示 + 复制完整值 -->
+              <div class="flex items-center gap-1.5">
+                <span class="size-1.5 flex-none rounded-full bg-border" aria-hidden="true" />
+                <span class="flex-none text-[10px] uppercase tracking-wide text-muted-foreground">token</span>
+                <span class="truncate text-foreground/90">{{ tokenMask(infoOf(row)!.token) ?? '生成中…' }}</span>
+                <button
+                  v-if="infoOf(row)!.token !== null && infoOf(row)!.token !== ''"
+                  type="button"
+                  class="flex-none rounded-sm p-0.5 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+                  aria-label="复制完整 token"
+                  @click="copyText(`${row.path}:token`, infoOf(row)!.token!)"
+                >
+                  <Check v-if="copiedKey === `${row.path}:token`" class="size-3 text-emerald-500" />
+                  <Copy v-else class="size-3" />
+                </button>
+              </div>
+              <!-- 组件级 error：行内 Alert 显结构化 detail（悬停看全文） -->
+              <Alert
+                v-if="infoOf(row)!.detail !== null"
+                variant="destructive"
+                class="mt-1 rounded-md px-2 py-1 text-[10px] leading-4"
+              >
+                <span class="line-clamp-2" :title="infoOf(row)!.detail ?? ''">{{ infoOf(row)!.detail }}</span>
+              </Alert>
+            </div>
           </div>
+
           <div class="flex flex-none items-center gap-1.5">
-            <!-- 触发器包 span：按钮 disabled（pointer-events-none）时悬停提示仍可显示 -->
-            <Tooltip>
+            <!-- 已启动：停止语义（危险确认）+ 打开窗口（仅静默无窗时） -->
+            <template v-if="rowPhase(row) === 'running'">
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button
+                    data-testid="launcher-stop"
+                    variant="outline"
+                    class="h-7 gap-1 border-destructive/40 px-3 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    :disabled="busy"
+                    @click="stopRow(row)"
+                  >
+                    <Square class="size-3" />
+                    停止
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>停止配套（gateway/编辑器/试玩实例；窗口一并关闭）</TooltipContent>
+              </Tooltip>
+              <!-- 打开窗口常驻面：窗关（任意起源）或静默起源（关窗仅脱钩，窗口开着时点击 = 聚焦） -->
+              <Tooltip v-if="infoOf(row) !== null && (infoOf(row)!.windowOpen === false || infoOf(row)!.detachOnClose)">
+                <TooltipTrigger as-child>
+                  <Button
+                    data-testid="launcher-open-window"
+                    variant="ghost"
+                    class="size-7 rounded-md text-muted-foreground [&_svg]:size-3"
+                    aria-label="打开 workspace 窗口"
+                    :disabled="busy"
+                    @click="openWindowRow(row)"
+                  >
+                    <AppWindow />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{{ infoOf(row)!.windowOpen ? '聚焦 workspace 窗口' : '打开 workspace 窗口（配套运行中，挂窗不重启）' }}</TooltipContent>
+              </Tooltip>
+            </template>
+
+            <!-- 启动中：loading 单按钮 -->
+            <Button
+              v-else-if="rowPhase(row) === 'launching'"
+              data-testid="launcher-launch"
+              size="sm"
+              class="h-7 gap-1 px-3 text-[11px]"
+              disabled
+            >
+              <LoaderCircle class="size-3 animate-spin motion-reduce:animate-none" />
+              启动中…
+            </Button>
+
+            <!-- 默认：分体按钮 [启动 ▾]，下拉 = 静默启动；meta 未登记时整体禁用（保持既有可现行态） -->
+            <Tooltip v-else>
               <TooltipTrigger as-child>
                 <span class="inline-flex">
                   <Button
                     data-testid="launcher-launch"
                     size="sm"
-                    class="h-7 gap-1 px-3 text-[11px]"
-                    :disabled="busy || row.meta === null || row.launching || row.running"
-                    @click="start(row)"
+                    class="h-7 gap-1 rounded-r-none px-3 text-[11px]"
+                    :disabled="busy || row.meta === null"
+                    @click="start(row, 'window')"
                   >
-                    <LoaderCircle v-if="row.launching" class="size-3 animate-spin motion-reduce:animate-none" />
-                    <Play v-else class="size-3" />
-                    {{ row.running ? '运行中' : row.launching ? '启动中…' : '启动' }}
+                    <Play class="size-3" />
+                    启动
                   </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger as-child :disabled="busy || row.meta === null">
+                      <Button
+                        data-testid="launcher-launch-more"
+                        size="sm"
+                        class="h-7 w-5 rounded-l-none border-l border-primary-foreground/25 px-0"
+                        aria-label="更多启动方式"
+                      >
+                        <ChevronDown class="size-3" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" class="min-w-44">
+                      <DropdownMenuItem
+                        data-testid="launcher-launch-silent"
+                        class="gap-1.5 text-[11px]"
+                        @click="start(row, 'silent')"
+                      >
+                        <LoaderCircle v-if="row.launching" class="size-3 animate-spin motion-reduce:animate-none" />
+                        <Play v-else class="size-3" />
+                        静默启动
+                        <span class="ml-auto text-[10px] text-muted-foreground">不开窗，原地拉起配套</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </span>
               </TooltipTrigger>
-              <TooltipContent>{{ row.running ? '已在运行（聚焦其窗口）' : '启动项目配套并打开' }}</TooltipContent>
+              <TooltipContent>启动项目配套并打开 workspace 窗口；下拉可选静默启动</TooltipContent>
             </Tooltip>
+
             <Tooltip>
               <TooltipTrigger as-child>
-                <Button
-                  v-if="row.meta !== null"
-                  variant="ghost"
-                  class="size-7 rounded-md text-muted-foreground [&_svg]:size-3"
-                  :aria-label="`编辑 ${row.meta.name}`"
-                  :disabled="busy"
-                  @click="openEdit(row)"
-                >
-                  <Pencil />
-                </Button>
+                <span class="inline-flex">
+                  <Button
+                    v-if="row.meta !== null"
+                    variant="ghost"
+                    class="size-7 rounded-md text-muted-foreground [&_svg]:size-3"
+                    :aria-label="`编辑 ${row.meta.name}`"
+                    :disabled="busy"
+                    @click="openEdit(row)"
+                  >
+                    <Pencil />
+                  </Button>
+                </span>
               </TooltipTrigger>
               <TooltipContent>编辑 {{ row.meta?.name }}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger as-child>
-                <Button
-                  variant="ghost"
-                  class="size-7 rounded-md text-muted-foreground [&_svg]:size-3"
-                  :aria-label="`移除 ${titleOf(row)}`"
-                  :disabled="busy"
-                  @click="openRemove(row)"
-                >
-                  <Trash2 />
-                </Button>
+                <span class="inline-flex">
+                  <Button
+                    variant="ghost"
+                    class="size-7 rounded-md text-muted-foreground [&_svg]:size-3"
+                    :aria-label="`移除 ${titleOf(row)}`"
+                    :disabled="busy || infoOf(row) !== null"
+                    @click="openRemove(row)"
+                  >
+                    <Trash2 />
+                  </Button>
+                </span>
               </TooltipTrigger>
-              <TooltipContent>移除出列表（不删除目录与数据）</TooltipContent>
+              <TooltipContent>{{ infoOf(row) !== null ? '配套运行中，停止后再移除' : '移除出列表（不删除目录与数据）' }}</TooltipContent>
             </Tooltip>
           </div>
         </li>

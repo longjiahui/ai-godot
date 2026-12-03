@@ -2,7 +2,8 @@
  * 快照投影测试（M3）：AgentMessage 快照 → ChatMessage 投影。
  * 覆盖：text 合并、tool-call+result 合并、无 result 的 running 态、isError 透传、
  * reasoning/tool 角色忽略、宿主注入 user 消息（displayRole=system）过滤、
- * firstUserTextFromHistory（标题派生跳过宿主注入）、结构守卫违约 fail-fast。
+ * firstUserTextFromHistory（标题派生跳过宿主注入）、结构守卫违约 fail-fast、
+ * snapshotLastError（失败 run 原因提取；成功/中止/缺字段 → null）。
  */
 
 import { describe, expect, it } from 'vitest'
@@ -12,6 +13,7 @@ import {
   firstUserTextFromHistory,
   isHostInjectedUserMessage,
   projectSnapshotMessages,
+  snapshotLastError,
   SnapshotFormatError
 } from '../src/main/chat/snapshot'
 
@@ -83,6 +85,42 @@ describe('projectSnapshotMessages（投影）', () => {
       ])
     ])
     expect(out[0]!.parts[0]).toMatchObject({ running: false, isError: true })
+  })
+
+  it('tool-result 在相邻 role=tool 消息（真实快照形态）→ 结果并入 tool-call；缺结果恒 running 是历史 bug 不再复现', () => {
+    const out = projectSnapshotMessages([
+      msg('assistant', [
+        { type: 'text', text: '查一下' },
+        { type: 'tool-call', toolCallId: 't1', toolName: 'project_list', input: {} },
+        { type: 'tool-call', toolCallId: 't2', toolName: 'test_run', input: {} }
+      ]),
+      msg('tool', [{ type: 'tool-result', toolCallId: 't1', toolName: 'project_list', output: { projects: [] }, isError: false }]),
+      msg('tool', [{ type: 'tool-result', toolCallId: 't2', toolName: 'test_run', output: { failed: 1 }, isError: true }])
+    ])
+    expect(out).toHaveLength(1)
+    const [t1, t2] = out[0]!.parts.filter((p) => p.type === 'tool-call')
+    expect(t1).toMatchObject({ type: 'tool-call', toolCallId: 't1', running: false, isError: false })
+    expect((t1 as { output: unknown }).output).toEqual({ projects: [] })
+    expect(t2).toMatchObject({ type: 'tool-call', toolCallId: 't2', running: false, isError: true })
+    expect((t2 as { output: unknown }).output).toEqual({ failed: 1 })
+  })
+
+  it('视觉连续合并：相邻 assistant「尾工具 ↔ 头工具」并成单条消息（分组不被消息边界切割）；user 消息断开；非工具边界不合并', () => {
+    const tool = (id: string): AgentMessage['content'][number] => ({ type: 'tool-call', toolCallId: id, toolName: 'editor_call', input: {} })
+    const out = projectSnapshotMessages([
+      msg('assistant', [{ type: 'reasoning', text: '想一下' }, tool('a1'), tool('a2')], 'a1'),
+      msg('assistant', [tool('b1')], 'a2'),
+      msg('assistant', [tool('c1')], 'a3'),
+      msg('assistant', [{ type: 'reasoning', text: '再想' }, tool('d1')], 'a4'),
+      msg('user', [{ type: 'text', text: '继续' }], 'u1'),
+      msg('assistant', [tool('e1')], 'a5'),
+      msg('assistant', [{ type: 'text', text: '正文结论' }, tool('f1')], 'a6')
+    ])
+    // a1+a2+a3 合并为一条（4 个工具一组）；a4 首 reasoning 不并入；u1 断开；a5 尾工具 + a6 首文本不合并
+    expect(out.map((m) => m.id)).toEqual(['a1', 'a4', 'u1', 'a5', 'a6'])
+    expect(out[0]!.parts.map((p) => p.type)).toEqual(['reasoning', 'tool-call', 'tool-call', 'tool-call', 'tool-call'])
+    expect(out[3]!.parts.map((p) => p.type)).toEqual(['tool-call'])
+    expect(out[4]!.parts.map((p) => p.type)).toEqual(['text', 'tool-call'])
   })
 
   it('reasoning 投影为思考 part；空文本 / tool 角色忽略；全忽略消息不产出', () => {
@@ -211,5 +249,30 @@ describe('firstUserTextFromHistory（标题派生源）', () => {
     expect(firstUserTextFromHistory([msg('user', [{ type: 'text', text: '   ' }, { type: 'text', text: '有效' }], 'u1')])).toBe('有效')
     expect(firstUserTextFromHistory([msg('user', [{ type: 'text', text: '<hook_context>…' }], 'h1', { displayRole: 'system' })])).toBe(null)
     expect(firstUserTextFromHistory([])).toBe(null)
+  })
+})
+
+describe('snapshotLastError（失败 run 原因提取；SDK 实证语义锁定）', () => {
+  it('failed + 非空 string lastError → 错误文本（供应商配额等运行期失败）', () => {
+    expect(snapshotLastError({ status: 'failed', lastError: '已达到 Token Plan 用量上限 (2056)' })).toBe(
+      '已达到 Token Plan 用量上限 (2056)'
+    )
+  })
+
+  it('成功 run：lastError 键不存在（SDK 成功后清除）→ null；空串/非 string → null', () => {
+    expect(snapshotLastError({ status: 'completed' })).toBe(null)
+    expect(snapshotLastError({ status: 'failed', lastError: '' })).toBe(null)
+    expect(snapshotLastError({ status: 'failed', lastError: 2056 })).toBe(null)
+  })
+
+  it('中止 run（status=aborted，用户主动行为）不当错误展示 → null', () => {
+    expect(snapshotLastError({ status: 'aborted', lastError: 'user-cancelled' })).toBe(null)
+  })
+
+  it('malformed 快照（null / 原始类型 / 缺 status）→ null 不抛', () => {
+    expect(snapshotLastError(null)).toBe(null)
+    expect(snapshotLastError('str')).toBe(null)
+    expect(snapshotLastError({})).toBe(null)
+    expect(snapshotLastError({ messages: [] })).toBe(null)
   })
 })

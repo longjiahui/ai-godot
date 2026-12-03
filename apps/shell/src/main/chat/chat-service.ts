@@ -22,8 +22,13 @@
  *   MCP 配置文件损坏抛 E_CHAT_MCP_CONFIG（fail-fast，不阻塞壳其余功能）。
  *   gateway sidecar 同样惰性 ensure（每 workspace 实例独立 spawn，端口由壳分配）。
  * - mock 模式：显式 ANFOGAME_CHAT_MODE=mock 进入（P0 冒烟专用，合成 ChatEvent 流验证 IPC 全链），
- *   绝不作为配置缺失时的静默兜底；thread API 走内存假会话（不触碰 gateway）。
- * - run 单飞：running 时 send 与 thread 写操作拒绝 E_CHAT_RUNNING；一切 run 有终态。
+ *   绝不作为配置缺失时的静默兜底；thread API 走内存假会话（不触碰 gateway，多会话同机制）。
+ * - run 单飞是会话（thread）级的：同会话运行中再 send 拒绝 E_CHAT_RUNNING；两会话可并行 run
+ *   （runState Map 按 threadId 键控，事件/活投影/中止/快照互不串台）；一切 run 有终态。
+ *   thread 写操作仅目标会话在跑时拒绝（归档/删除）；设置类操作（连接/MCP/agent-reload）运行中放行
+ *   ——MCP 控制器替换为「写盘即时 + 旧控制器延迟销毁」（在途 run 的工具闭包引用旧控制器，
+ *   挂 pendingMcpDisposals，最后一个 run 终态统一 dispose；下次 send ensureMcp 以新配置重建）。
+ *   已知边界（v1 接受）：同项目并行会话共享 Godot 编辑器实例与项目文件系统，操作序列可能交错。
  * - 标题落定：run 终态 main 单点（占位标题 + 快照首条真实用户文本 → 截断改名；mock 同机制内存改名），
  *   失败仅留痕；renderer 不改名，run-finished 后重拉会话列表收敛显示。
  * - 会话恒项目绑定（创建时必传 projectId）；持久化 SSOT = gateway SQLite（AgentRuntimeStateSnapshot
@@ -41,10 +46,13 @@ import { ServiceError } from '../errors'
 import { logger } from '../logger'
 import type {
   ChatEvent,
+  ChatImagePart,
+  ChatProjection,
   ChatRunStatus,
   ChatSendImage,
   ChatThreadMeta,
   ChatThreadPayload,
+  ChatThreadsListPayload,
   ConnectorSaveInput,
   ConnectorTestResult,
   ConnectorView,
@@ -56,10 +64,11 @@ import type {
   ProviderView,
   SkillView
 } from '../../shared/ipc'
+import { appendUserMessage, applyChatEvent, createChatProjection } from '../../shared/chat-projection'
 import { projectAgentEvent, mapRunStatus } from './events'
 import { buildGatewayTools } from './gateway-tools'
-import { extractSnapshotMessages, firstUserTextFromHistory, projectSnapshotMessages } from './snapshot'
-import { normalizeSendImages } from './images'
+import { extractSnapshotMessages, firstUserTextFromHistory, projectSnapshotMessages, snapshotLastError } from './snapshot'
+import { normalizeSendImages, coerceImageMime } from './images'
 import { CHAT_THREAD_PLACEHOLDER_TITLE, titleFromText } from '../../shared/title'
 import { buildConnectorRecord, ConnectorsStore, maskApiKey, pickSendConnector, resolveConnectorBaseUrl, type ApiKeyCipher, type ConnectorRecord } from './connectors'
 import { providerDescriptorOf, PROVIDER_CATALOG } from './providers'
@@ -147,6 +156,25 @@ interface ThreadState {
   history: readonly AgentMessage[]
 }
 
+/**
+ * 单个在途 run 的状态（runState Map 按 threadId 键控，threadId 冗余存一份便于闭包捕获）：
+ * 事件归属/活投影/中止标志/Agent 引用全部 per-run——两会话并行 run 互不串台，同会话单飞。
+ */
+interface RunState {
+  threadId: string
+  /** gateway session 归属（工具记账）；mock 模式无 gateway 恒 null */
+  sessionId: string | null
+  /** 活投影（agent 模式；mock 不维护——刷新恢复不回放前半段，running 归属照常透出） */
+  live: ChatProjection | null
+  abortRequested: boolean
+  /** 本 run 的 Agent 实例（每 send 重建；abort/dispose 引用单点，无跨 send 缓存语义） */
+  agent: Agent | null
+  /** mock 合成流定时器（agent 模式恒 null；per-run 兜底清理，无悬挂句柄） */
+  mockTimer: ReturnType<typeof setInterval> | null
+  /** mock 合成流 promise 的 resolve（abort 同步收敛用；agent 模式恒 null） */
+  resolveRun: (() => void) | null
+}
+
 const MOCK_THREAD_ID = 'mock-thread'
 const MOCK_PROJECT_ID = 'mock-project'
 
@@ -161,24 +189,23 @@ export class ChatService {
   /** boot 绑定项目路径（MCP 项目层配置 `<项目>/.anfogame/mcp.json` 与项目级 skills 根锚点） */
   private readonly projectPath: string
   private readonly onEvent: (ev: ChatEvent) => void
-  /** 当前 run 的 Agent 实例（每 send 重建覆盖；abort/dispose 引用单点，无跨 send 缓存语义） */
-  private agent: Agent | null = null
-  /** MCP 控制器（agent 生命周期级；懒建，配置读取时抛 E_CHAT_MCP_CONFIG） */
+  /** MCP 控制器（惰性单例；配置变更即替换——旧控制器延迟销毁见 rebuildAgent；配置读取时抛 E_CHAT_MCP_CONFIG） */
   private mcp: McpController | null = null
   /** skills 控制器（run 生命周期级：每轮重扫，构造期绑定根目录） */
   private readonly skills: SkillsController
   private readonly homeDir: string
   /** connector 存储（跨项目共享全局面 ~/.anfogame/connectors.json； apiKey 经注入的加密实现落盘） */
   private readonly connectors: ConnectorsStore
-  private running = false
-  private abortRequested = false
-  private mockTimer: ReturnType<typeof setInterval> | null = null
+  /** 在途 run 状态（按 threadId 键控；多会话并行，同会话单飞） */
+  private readonly runState = new Map<string, RunState>()
+  /** 等待销毁的旧 MCP 控制器（在途 run 仍引用其工具闭包；最后一个 run 终态统一 dispose） */
+  private readonly pendingMcpDisposals: McpController[] = []
   /** agent 模式当前会话；null = 首次 send 时自动建 */
   private thread: ThreadState | null = null
   /** 各会话最近快照消息缓存（selectThread 装载 / run 终态更新） */
   private readonly histories = new Map<string, readonly AgentMessage[]>()
-  /** mock 模式内存假会话（与 agent 模式同契约的 renderer 面，不触碰 gateway） */
-  private mockThread: ChatThreadMeta
+  /** mock 模式内存假会话（与 agent 模式同契约的 renderer 面，不触碰 gateway；多会话支持） */
+  private readonly mockThreads = new Map<string, ChatThreadMeta>()
 
   constructor(deps: ChatServiceDeps, onEvent: (ev: ChatEvent) => void) {
     this.mode = resolveMode()
@@ -188,80 +215,139 @@ export class ChatService {
     this.homeDir = deps.homeDir ?? os.homedir()
     this.skills = new SkillsController(skillsRoots(this.projectPath, this.homeDir))
     this.connectors = new ConnectorsStore({ rootDir: path.join(this.homeDir, '.anfogame'), cipher: deps.apiKeyCipher })
-    const now = new Date().toISOString()
-    this.mockThread = { id: MOCK_THREAD_ID, projectId: MOCK_PROJECT_ID, title: CHAT_THREAD_PLACEHOLDER_TITLE, createdAt: now, updatedAt: now }
+    // mock 回落会话（MOCK_THREAD_ID）不预置——惰性登记（mockMetaOf），避免 listThreads 出现幽灵占位行
     logger.info('chat service ready', { mode: this.mode, projectPath: this.projectPath })
   }
 
-  get isRunning(): boolean {
-    return this.running
+  /** mock 会话元数据（惰性登记：send 无会话回落/未知 id 补建占位条目，保证 listThreads 可见）。 */
+  private mockMetaOf(threadId: string): ChatThreadMeta {
+    const existing = this.mockThreads.get(threadId)
+    if (existing !== undefined) return existing
+    const now = new Date().toISOString()
+    const meta: ChatThreadMeta = { id: threadId, projectId: MOCK_PROJECT_ID, title: CHAT_THREAD_PLACEHOLDER_TITLE, createdAt: now, updatedAt: now }
+    this.mockThreads.set(threadId, meta)
+    return meta
   }
 
   /**
    * 发送一条用户消息并驱动一次 run（连接+模型 = 载荷指定，发送时生效）；终态经 onEvent(run-finished) 通知。
    * images：可选图片附件（path/dataUrl 判别；归一化与限额校验见 images.ts，fail-fast 先于 run 启动）。
+   * 目标会话 = 当前选中会话（mock 模式无会话回落 mock-thread）；同会话运行中拒绝 E_CHAT_RUNNING，
+   * 其他会话在跑不受影响。runState 检查+占位在首个 await 前的同步窗口内完成，无并发竞态窗口。
    */
   async send(text: string, connectorId: string, modelId: string, images?: readonly ChatSendImage[]): Promise<void> {
     const trimmed = text.trim()
     const hasImages = images !== undefined && images.length > 0
     // 契约层允许纯图消息（AgentMessage 可只含 image parts）；UI 层另行约束（composer 要求非空文本）
     if (trimmed.length === 0 && !hasImages) throw new ServiceError('E_CHAT_EMPTY', '消息为空')
-    if (this.running) throw new ServiceError('E_CHAT_RUNNING', '当前 run 进行中，请先中止或等待完成')
-    this.running = true
-    this.abortRequested = false
-    try {
-      if (this.mode === 'mock') await this.runMock(trimmed)
-      else await this.runAgent(trimmed, connectorId, modelId, images ?? [])
-    } finally {
-      this.running = false
-      this.stopMockTimer()
-    }
-  }
-
-  /** 中止当前 run（P0-vue-3：onCancel → IPC → abort() 传播）。无进行中 run 时为无害 no-op。 */
-  abort(): void {
-    if (!this.running) return
-    this.abortRequested = true
+    const thread = this.thread
     if (this.mode === 'mock') {
-      this.stopMockTimer()
-      this.emit({ type: 'run-finished', status: 'aborted', outputText: '', errorMessage: null })
-    } else {
-      this.agent?.abort('user-cancelled')
+      const threadId = thread?.meta.id ?? MOCK_THREAD_ID
+      if (this.runState.has(threadId)) {
+        const title = thread?.meta.title ?? this.mockMetaOf(threadId).title
+        throw new ServiceError('E_CHAT_RUNNING', `会话「${title}」正在运行中，请先停止或等待完成`)
+      }
+      const run: RunState = { threadId, sessionId: null, live: null, abortRequested: false, agent: null, mockTimer: null, resolveRun: null }
+      this.runState.set(threadId, run)
+      try {
+        await this.runMock(trimmed, run)
+      } finally {
+        this.cleanupRun(run)
+      }
+      return
+    }
+    if (thread === null) throw new ServiceError('E_CHAT_NO_THREAD', '无当前会话：先新建会话再发送消息')
+    if (this.runState.has(thread.meta.id)) {
+      throw new ServiceError('E_CHAT_RUNNING', `会话「${thread.meta.title}」正在运行中，请先停止或等待完成`)
+    }
+    const run: RunState = {
+      threadId: thread.meta.id,
+      sessionId: thread.sessionId,
+      live: createChatProjection(),
+      abortRequested: false,
+      agent: null,
+      mockTimer: null,
+      resolveRun: null
+    }
+    this.runState.set(run.threadId, run)
+    try {
+      await this.runAgent(trimmed, connectorId, modelId, images ?? [], thread, run)
+    } finally {
+      this.cleanupRun(run)
     }
   }
 
-  /** 壳退出时清理；mock 定时器兜底不留悬挂句柄；MCP manager dispose 终止其 spawn 的 stdio 子进程（R6）。 */
-  dispose(): void {
-    this.stopMockTimer()
-    if (this.agent !== null) {
-      this.agent.abort('shell-exiting')
-      this.agent = null
+  /** run 终态簿记：仅清理本 run 的占位（身份比对防误删同 id 后来者）、停定时器、收敛挂起的 MCP 销毁。 */
+  private cleanupRun(run: RunState): void {
+    if (this.runState.get(run.threadId) === run) this.runState.delete(run.threadId)
+    this.stopMockTimer(run)
+    this.maybeDisposePendingMcp()
+  }
+
+  /** 中止指定会话的在途 run（多会话并行：按 threadId 定向，只停目标）。无该 run 时为无害 no-op。 */
+  abort(threadId: string): void {
+    const run = this.runState.get(threadId)
+    if (run === undefined) return
+    run.abortRequested = true
+    if (this.mode === 'mock') {
+      // mock 合成流：停定时器 + 同步终态 + 收敛 send promise（resolveRun 兜底，杜绝永久 running）
+      this.stopMockTimer(run)
+      this.emit({ type: 'run-finished', status: 'aborted', outputText: '', errorMessage: null }, run)
+      this.cleanupRun(run)
+      run.resolveRun?.()
+    } else {
+      run.agent?.abort('user-cancelled')
     }
+  }
+
+  /** 壳退出时清理：逐 run 中止 + 停定时器（无悬挂句柄）；MCP 现值与挂起销毁队列全量 dispose（R6）。 */
+  dispose(): void {
+    for (const run of this.runState.values()) {
+      this.stopMockTimer(run)
+      if (run.agent !== null) run.agent.abort('shell-exiting')
+    }
+    this.runState.clear()
     if (this.mcp !== null) {
       const mcp = this.mcp
       this.mcp = null
       void mcp.dispose()
     }
+    for (const m of this.pendingMcpDisposals.splice(0)) void m.dispose()
   }
 
   /* ----------------------------- 会话（thread）API ----------------------------- */
 
-  private assertNotRunning(op: string): void {
-    if (this.running) throw new ServiceError('E_CHAT_RUNNING', `run 进行中，禁止 ${op}（先中止或等待完成）`)
+  /** 目标会话在跑则拒绝（归档/删除运行中会话）；其他会话并行 run 不受影响。 */
+  private assertThreadIdle(threadId: string, op: string): void {
+    if (this.runState.has(threadId)) {
+      throw new ServiceError('E_CHAT_RUNNING', `会话运行中，禁止${op}（先中止或等待完成）`)
+    }
   }
 
-  async listThreads(): Promise<ChatThreadMeta[]> {
-    if (this.mode === 'mock') return [this.mockThread]
-    const client = await this.gateway.ensure()
-    return (await client.listThreads()).map(metaOf)
-  }
-
-  /** 新建会话（恒绑定本窗项目，gateway stamp）：agent 模式经 gateway 落库并设为当前会话。 */
-  async newThread(title?: string): Promise<ChatThreadMeta> {
-    this.assertNotRunning('新建会话')
+  async listThreads(): Promise<ChatThreadsListPayload> {
     if (this.mode === 'mock') {
-      this.mockThread = { ...this.mockThread, title: title ?? CHAT_THREAD_PLACEHOLDER_TITLE, updatedAt: new Date().toISOString() }
-      return this.mockThread
+      return { threads: [...this.mockThreads.values()], runningThreadIds: [...this.runState.keys()] }
+    }
+    const client = await this.gateway.ensure()
+    const threads = (await client.listThreads()).map(metaOf)
+    // 在途 run 归属单源透出（renderer 刷新/装载后恢复侧栏运行指示；事件流是权威推面）
+    return { threads, runningThreadIds: [...this.runState.keys()] }
+  }
+
+  /** 新建会话（恒绑定本窗项目，gateway stamp）：运行中放行（并行 run 与新建会话无冲突）。 */
+  async newThread(title?: string): Promise<ChatThreadMeta> {
+    if (this.mode === 'mock') {
+      const now = new Date().toISOString()
+      const meta: ChatThreadMeta = {
+        id: `mock-${randomUUID()}`,
+        projectId: MOCK_PROJECT_ID,
+        title: title ?? CHAT_THREAD_PLACEHOLDER_TITLE,
+        createdAt: now,
+        updatedAt: now
+      }
+      this.mockThreads.set(meta.id, meta)
+      this.thread = { meta, sessionId: meta.id, history: [] }
+      return meta
     }
     const client = await this.gateway.ensure()
     const dto = await client.createThread(title)
@@ -274,11 +360,17 @@ export class ChatService {
   /**
    * 切换会话：装载快照（SSOT）并投影为 renderer 消息；agent 在下次 send 时从该快照 restore。
    * run 进行中允许切换（threadId 分流 + run 自带归属，事件与快照不串台）；在途 run 继续跑。
+   * 目标会话为在途 run 时（running=true）：messages 并入 main 活投影（run 期间累积的用户消息
+   * 与 assistant 流式内容）——刷新/切会话后活内容完整恢复，后续事件由 renderer 以续流状态折叠。
    */
   async selectThread(threadId: string): Promise<ChatThreadPayload> {
     if (this.mode === 'mock') {
-      this.mockThread = { ...this.mockThread, updatedAt: new Date().toISOString() }
-      return { thread: this.mockThread, messages: [] }
+      const meta = this.mockMetaOf(threadId)
+      this.thread = { meta, sessionId: meta.id, history: [] }
+      const current = this.mockMetaOf(threadId)
+      this.mockThreads.set(threadId, { ...current, updatedAt: new Date().toISOString() })
+      // mock 无活投影（刷新恢复不回放前半段）；running 让 renderer 预建 run 容器，后续合成事件合法续流
+      return { thread: this.mockThreads.get(threadId) ?? meta, messages: [], running: this.runState.has(threadId), lastError: null }
     }
     const client = await this.gateway.ensure()
     const detail = await client.getThread(threadId)
@@ -286,15 +378,21 @@ export class ChatService {
     const meta = metaOf(detail)
     this.thread = { meta, sessionId: detail.sessionId, history }
     this.histories.set(threadId, history)
-    return { thread: meta, messages: projectSnapshotMessages(history) }
+    const run = this.runState.get(threadId)
+    const messages = [...projectSnapshotMessages(history), ...(run !== undefined && run.live !== null ? run.live.messages : [])]
+    // 上次 run 失败原因（快照 SSOT）：跨切会话/刷新恢复错误横幅（abort 非失败，不展示）
+    return { thread: meta, messages, running: run !== undefined, lastError: snapshotLastError(detail.snapshot) }
   }
 
-  /** 归档会话（软删标记）：运行中拒绝；main 不删快照（gateway PATCH archived）。 */
+  /** 归档会话（软删标记）：仅目标会话运行中拒绝；main 不删快照（gateway PATCH archived）。 */
   async archiveThread(threadId: string): Promise<ChatThreadMeta> {
-    this.assertNotRunning('归档会话')
+    this.assertThreadIdle(threadId, '归档会话')
     if (this.mode === 'mock') {
-      this.mockThread = { ...this.mockThread, updatedAt: new Date().toISOString() }
-      return this.mockThread
+      const current = this.mockMetaOf(threadId)
+      const archived = { ...current, updatedAt: new Date().toISOString() }
+      this.mockThreads.set(threadId, archived)
+      if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, meta: archived }
+      return archived
     }
     const client = await this.gateway.ensure()
     const meta = metaOf(await client.archiveThread(threadId))
@@ -303,8 +401,10 @@ export class ChatService {
   }
 
   async deleteThread(threadId: string): Promise<null> {
-    this.assertNotRunning('删除会话')
-    if (this.mode !== 'mock') {
+    this.assertThreadIdle(threadId, '删除会话')
+    if (this.mode === 'mock') {
+      this.mockThreads.delete(threadId)
+    } else {
       const client = await this.gateway.ensure()
       await client.deleteThread(threadId)
     }
@@ -315,41 +415,52 @@ export class ChatService {
 
   /* ----------------------------- mock 模式 ----------------------------- */
 
-  /** 当前会话 id（threadId 附加单点）；mock/未建会话回落 mock-thread。 */
-  private currentThreadId(): string {
-    return this.thread?.meta.id ?? MOCK_THREAD_ID
-  }
-
   /**
-   * 在途 run 上下文：run 期间事件归属（threadId）与工具 session 归属的锚点——
-   * run 进行中允许切换会话（threadId 分流保证事件不串台、快照按 run 自身落盘），
-   * 切换只改 this.thread 视图，不影响在途 run。
+   * 事件出口（threadId 附加单点）：事件恒归属其 run（RunState 闭包捕获），renderer 按
+   * threadId 分流舞台与侧栏运行态——多会话并行时两会话事件同流不同标，互不串台。
    */
-  private runState: { threadId: string; sessionId: string } | null = null
-
-  /** 事件出口（threadId 附加单点）：run 期间恒归属在途 run，renderer 按 threadId 分流舞台与侧栏运行态。 */
-  private emit(ev: ProjectedChatEvent): void {
-    const threadId = this.runState?.threadId ?? this.currentThreadId()
-    this.onEvent({ ...ev, threadId } as ChatEvent)
+  private emit(ev: ProjectedChatEvent, run: RunState): void {
+    const full = { ...ev, threadId: run.threadId } as ChatEvent
+    // 活投影同步累积（agent 模式 run 才有 live）：与 IPC 事件同一序列、同一状态机，理论不违约；
+    // 违约 = main 自身 bug，停用 live 并留痕（renderer 侧守卫会报同一违约，不静默吞）
+    const live = run.live
+    let preparingEdge = true
+    if (live !== null) {
+      // tool-call-preparing 边沿抑制：delta 高频（每参数 chunk 一次），仅 live 状态机的
+      // toolPreparing false→true 边沿发 IPC，重复 delta 静默丢弃（状态机置位幂等，UI 无感）
+      preparingEdge = !(ev.type === 'tool-call-preparing' && live.toolPreparing)
+      try {
+        applyChatEvent(live, full)
+      } catch (e) {
+        logger.error('chat live projection diverged', e)
+        run.live = null
+      }
+    }
+    if (ev.type === 'tool-call-preparing' && !preparingEdge) return
+    this.onEvent(full)
   }
 
-  private stopMockTimer(): void {
-    if (this.mockTimer !== null) {
-      clearInterval(this.mockTimer)
-      this.mockTimer = null
+  private stopMockTimer(run: RunState): void {
+    if (run.mockTimer !== null) {
+      clearInterval(run.mockTimer)
+      run.mockTimer = null
     }
   }
 
-  private runMock(text: string): Promise<void> {
+  private runMock(text: string, run: RunState): Promise<void> {
     return new Promise((resolve) => {
-      this.emit({ type: 'run-started' })
+      run.resolveRun = resolve
+      this.emit({ type: 'run-started' }, run)
       // 合成剧本：流式文本 → echo 工具调用 → 工具结果 → 收尾文本（完成即 resolve，总时长有界）
       const chunks = [`收到：`, text, `。`, `我先用 echo 工具回显验证链路，`, `然后给出结论。`]
       let i = 0
       let toolPhase = false
       let tailPhase = false
-      this.mockTimer = setInterval(() => {
-        if (this.abortRequested) {
+      const toolCallId = `mock-call-${run.threadId}`
+      run.mockTimer = setInterval(() => {
+        if (run.abortRequested) {
+          // abort() 已同步发终态并清理；此处停定时器 + resolve 兜底，send promise 必落
+          this.stopMockTimer(run)
           resolve()
           return
         }
@@ -357,32 +468,39 @@ export class ChatService {
           const chunk = chunks[i]
           if (chunk === undefined) {
             toolPhase = true
-            this.emit({ type: 'tool-call', toolCallId: 'mock-call-1', toolName: 'echo', input: { text } })
+            this.emit({ type: 'tool-call', toolCallId, toolName: 'echo', input: { text } }, run)
             return
           }
           i += 1
-          this.emit({ type: 'text-delta', text: chunk })
+          this.emit({ type: 'text-delta', text: chunk }, run)
           return
         }
         if (!tailPhase) {
           tailPhase = true
-          this.emit({ type: 'tool-result', toolCallId: 'mock-call-1', output: { echoed: text }, isError: false })
+          this.emit({ type: 'tool-result', toolCallId, output: { echoed: text }, isError: false }, run)
           return
         }
-        this.stopMockTimer()
-        if (this.abortRequested) {
+        this.stopMockTimer(run)
+        if (run.abortRequested) {
           resolve()
           return
         }
         // 标题落定（mock 与 agent 同机制：占位标题 → 首条文本截断改名；仅完成路径，中止路径不落）
-        if (this.mockThread.title === CHAT_THREAD_PLACEHOLDER_TITLE) {
-          this.mockThread = { ...this.mockThread, title: titleFromText(text), updatedAt: new Date().toISOString() }
-        }
-        this.emit({ type: 'text-delta', text: `echo 完成，链路正常。` })
-        this.emit({ type: 'run-finished', status: 'completed', outputText: `echo 完成，链路正常。`, errorMessage: null })
+        this.settleMockThreadTitle(run.threadId, titleFromText(text))
+        this.emit({ type: 'text-delta', text: `echo 完成，链路正常。` }, run)
+        this.emit({ type: 'run-finished', status: 'completed', outputText: `echo 完成，链路正常。`, errorMessage: null }, run)
         resolve()
       }, MOCK_TICK_MS)
     })
+  }
+
+  /** mock 标题落定（与 agent settleThreadTitle 同机制：占位标题才改；更新内存会话 + 当前视图）。 */
+  private settleMockThreadTitle(threadId: string, title: string): void {
+    const meta = this.mockThreads.get(threadId)
+    if (meta === undefined || meta.title !== CHAT_THREAD_PLACEHOLDER_TITLE) return
+    const renamed = { ...meta, title, updatedAt: new Date().toISOString() }
+    this.mockThreads.set(threadId, renamed)
+    if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, meta: renamed }
   }
 
   /* ----------------------------- agent 扩展（MCP + skills） ----------------------------- */
@@ -428,9 +546,8 @@ export class ChatService {
     return { servers: readLayerEntries(this.configPathOf(layer)) }
   }
 
-  /** 保存某层 MCP server：名字校验 → SDK 条目校验（保存即挡，不写入后失败）→ 原子写回 → 重建 agent。 */
+  /** 保存某层 MCP server：名字校验 → SDK 条目校验（保存即挡，不写入后失败）→ 原子写盘 → 替换 MCP 控制器（运行中放行）。 */
   saveMcpServer(layer: McpConfigLayer, name: string, entry: McpServerEntryDto): null {
-    this.assertNotRunning('保存 MCP server')
     assertValidServerName(name)
     // SDK 校验 SSOT 直通：条目必须被 parseMcpServerRegistration 接受才落盘（业务错误结构化映射）
     try {
@@ -447,9 +564,8 @@ export class ChatService {
     return null
   }
 
-  /** 删除某层 MCP server：不存在拒绝（结构化）→ 原子写回 → 重建 agent。 */
+  /** 删除某层 MCP server：不存在拒绝（结构化）→ 原子写盘 → 替换 MCP 控制器（运行中放行，旧控制器延迟销毁）。 */
   deleteMcpServer(layer: McpConfigLayer, name: string): null {
-    this.assertNotRunning('删除 MCP server')
     const filePath = this.configPathOf(layer)
     const entries = readLayerEntries(filePath)
     if (!(name in entries)) throw new ServiceError('E_CHAT_MCP_NOT_FOUND', `该层不存在 MCP server: ${name}（${layer}）`)
@@ -460,21 +576,35 @@ export class ChatService {
     return null
   }
 
-  /** 丢弃当前 agent 与 MCP 连接（chat:agent-reload；手工改配置文件后的生效入口）。 */
+  /** 替换 MCP 控制器（chat:agent-reload；手工改配置文件后的生效入口）。运行中放行，旧控制器延迟销毁。 */
   reloadAgent(): null {
-    this.assertNotRunning('重载 agent')
     this.rebuildAgent()
     return null
   }
 
-  /** 重建收敛点：仅空闲态可进入（assertNotRunning 已挡）；历史 SSOT 是 gateway 快照（restore 每 run 重播种），重建零损失。 */
+  /**
+   * MCP 控制器替换收敛点（配置 save·delete / agent-reload）：配置已即时写盘；
+   * 旧控制器若被在途 run 的工具闭包引用（runState 非空）则挂 pendingMcpDisposals 延迟销毁——
+   * 最后一个 run 终态（cleanupRun → maybeDisposePendingMcp）统一 dispose；空闲则立即销毁。
+   * 下次 send 的 ensureMcp 以新配置重建；Agent 每 send 重建无需单独置空。
+   * 历史 SSOT = gateway 快照（restore 每 run 重播种），替换零损失。
+   */
   private rebuildAgent(): void {
-    this.agent = null
-    if (this.mcp !== null) {
-      const mcp = this.mcp
-      this.mcp = null
-      void mcp.dispose()
+    if (this.mcp === null) return
+    const old = this.mcp
+    this.mcp = null
+    if (this.runState.size > 0) {
+      this.pendingMcpDisposals.push(old)
+      logger.info('mcp controller deferred dispose', { pending: this.pendingMcpDisposals.length })
+    } else {
+      void old.dispose()
     }
+  }
+
+  /** run 终态收敛点：无在途 run 时销毁全部挂起的旧 MCP 控制器（配置变更运行中放行的兜底半边）。 */
+  private maybeDisposePendingMcp(): void {
+    if (this.runState.size > 0 || this.pendingMcpDisposals.length === 0) return
+    for (const m of this.pendingMcpDisposals.splice(0)) void m.dispose()
   }
 
   /* ----------------------------- 模型连接（connector CRUD；跨项目共享全局面） ----------------------------- */
@@ -505,9 +635,8 @@ export class ChatService {
     }))
   }
 
-  /** 保存 connector（新建/更新判别于 id）：域校验 SSOT 在 connectors.ts → 原子写回。连接变更 per-send 生效，无需重建 agent。 */
+  /** 保存 connector（新建/更新判别于 id）：域校验 SSOT 在 connectors.ts → 原子写回。连接变更 per-send 生效，运行中放行。 */
   saveConnector(input: ConnectorSaveInput): null {
-    this.assertNotRunning('保存模型连接')
     const { connectors } = this.connectors.load()
     const existing = input.id !== undefined ? connectors.find((c) => c.id === input.id) : undefined
     if (input.id !== undefined && existing === undefined) {
@@ -520,9 +649,8 @@ export class ChatService {
     return null
   }
 
-  /** 删除 connector：不存在拒绝。连接变更 per-send 生效（选择器残值由 renderer 回落处理）。 */
+  /** 删除 connector：不存在拒绝。连接变更 per-send 生效（选择器残值由 renderer 回落处理），运行中放行。 */
   deleteConnector(id: string): null {
-    this.assertNotRunning('删除模型连接')
     const { connectors } = this.connectors.load()
     if (!connectors.some((c) => c.id === id)) throw new ServiceError('E_CONNECTOR_NOT_FOUND', `连接不存在: ${id}`)
     this.connectors.save(connectors.filter((c) => c.id !== id))
@@ -583,7 +711,7 @@ export class ChatService {
    * + load_skill；hooks.beforeRun 每轮重扫 skills 根目录注入 `<available_skills>` 索引（技能改动下一轮生效）。
    * session 归属与 projectId 注入按调用时的当前会话解析（构造时不绑定——会话可切换）。
    */
-  private async ensureAgent(client: GatewayClient, connector: ConnectorRecord, modelId: string): Promise<Agent> {
+  private async ensureAgent(client: GatewayClient, connector: ConnectorRecord, modelId: string, run: RunState): Promise<Agent> {
     const provider = providerDescriptorOf(connector.providerId)
     const baseUrl = resolveConnectorBaseUrl(connector.baseUrl, provider, { optional: false })
     const mcp = this.ensureMcp()
@@ -606,8 +734,8 @@ export class ChatService {
     const created = new Agent({
       model,
       tools: [...buildGatewayTools((name, args) =>
-        // run 进行中：session 归属锚定在途 run（切会话不影响在途工具记账）
-        client.callTool(name, args, this.runState?.sessionId ?? this.thread?.sessionId ?? null)
+        // session 归属 = 本 run 的会话（per-run 闭包捕获；切会话不影响在途工具记账）
+        client.callTool(name, args, run.sessionId)
       ), ...mcpTools, this.skills.buildLoadSkillTool()],
       hooks: {
         // run 生命周期级注入：每轮重扫 skills 根目录（无技能返回 undefined 不注入 hook context 消息）
@@ -616,8 +744,9 @@ export class ChatService {
       systemPrompt: [
         '你是 anfogame 壳内的游戏生成 agent，在「当前会话绑定的项目」上工作（gateway 配套已绑定该项目，无需提供项目 id）。',
         '工具面：',
-        '- editor_start 启动该项目 headless 编辑器（godot-ai ops 后端）；editor_call 发插件命令（snake_case，契约见上游 docs/TOOLS.md：create_script/patch_script/write_file/create_scene/save_scene/ensure_action/bind_event/set_project_setting/run_project/stop_project/run_tests 等）；editor_status 查看护态；editor_stop 停止。',
+        '- editor_start 启动该项目 headless 编辑器（godot-ai ops 后端）；editor_call 发插件命令（snake_case，契约见上游 docs/TOOLS.md：create_script/patch_script/write_file/create_scene/save_scene/ensure_action/bind_event/set_project_setting/run_project/stop_project/run_tests 等）；editor_status 查看护态；editor_stop 停止；editor_docs 按需读 godot-ai 命令清单与用法（topic=tools 全量 / tool-surface 命令名映射 / testing / animation-recipes / shader，首次 editor_call 前建议读 topic=tools）。',
         '- test_run 在该项目上自证测试通过（passed>0 且 failed=0；判定含退出码与 TESTS 摘要行）。',
+        '- sand3d_run 用 sand3d（Python 程序→bpy）生成 3D 资产：传 program（完整源码，须定义 def build(): 返回 s3d 根对象；与 programPath 二选一）→ GLB 落 assets/3d/ + 预览 PNG；之后经 editor_call 触发 filesystem scan/reimport 导入 Godot。sand3d_docs 按需读 sand3d 词汇表（api）/组装规则（guidelines）/技巧篇目（guides）。',
         '- MCP server 工具以「服务器名__工具名」命名（如 fetch__fetch），语义见各自 description；调用失败以结构化错误结果回传，可据此自纠。',
         '- 每轮对话开头的 <available_skills> 是可用技能索引；需要遵循某技能的完整规范时，先调用 load_skill（name=技能名）加载全文再执行。',
         '生成游戏时分阶段产出：可运行 → 可玩 → 测试通过；路径操作严格限定在项目目录内（项目内文件一律 res:// 相径）。',
@@ -627,39 +756,57 @@ export class ChatService {
     created.subscribe((ev) => {
       // SDK abort() 在其 abortController 创建前是静默 no-op（0.2.2 实测：execute 异步初始化窗口）。
       // run-started 等事件必在 controller 创建后发出——此处补刀保证 send 早期的 abort 落地（幂等）。
-      if (this.abortRequested) this.agent?.abort('user-cancelled')
+      if (run.abortRequested) run.agent?.abort('user-cancelled')
       let projected: ProjectedChatEvent | null
       try {
         projected = projectAgentEvent(ev)
       } catch (e) {
         // SDK 协议违约（如 tool-result part 缺失）：结构化上报而不是静默吞掉
         logger.error('agent event projection failed', e)
-        this.emit({ type: 'run-finished', status: 'error', outputText: '', errorMessage: String(e) })
+        this.emit({ type: 'run-finished', status: 'error', outputText: '', errorMessage: String(e) }, run)
         return
       }
-      if (projected !== null) this.emit(projected)
+      if (projected !== null) this.emit(projected, run)
     })
-    // 登记当前 run 实例引用（abort 补刀与 dispose 单点；每 send 覆盖，无跨 send 复用）
-    this.agent = created
+    // 登记本 run 实例引用（abort 补刀与 dispose 单点；per-run，无跨 run 复用）
+    run.agent = created
     return created
   }
 
-  private async runAgent(text: string, connectorId: string, modelId: string, images: readonly ChatSendImage[]): Promise<void> {
+  private async runAgent(
+    text: string,
+    connectorId: string,
+    modelId: string,
+    images: readonly ChatSendImage[],
+    thread: ThreadState,
+    run: RunState
+  ): Promise<void> {
     // 连接+模型解析前置（本地、廉价，先于 gateway ensure）：所选连接/模型不可用 → 结构化拒绝，不 spawn sidecar
     const { connector, modelId: resolvedModelId } = pickSendConnector(this.connectors.load().connectors, connectorId, modelId)
     // 图片归一化同属本地廉价前置（读盘 + 嗅探 + 限额；fail-fast 先于 sidecar/agent 装配）
     const { parts: imageParts, names: imageNames } = await normalizeSendImages(images, { readFile: (p) => readFile(p) })
+    // 活投影的用户图片 part（构造侧恒 dataUrl string + 白名单 MIME；形态异常 = 构造侧 bug，fail-fast）
+    const imageProj: ChatImagePart[] = imageParts.map((p, i) => {
+      if (typeof p.image !== 'string') throw new Error('image part 形态异常：image 非 dataUrl string')
+      const name = imageNames[i]
+      return {
+        type: 'image' as const,
+        dataUrl: p.image,
+        mediaType: coerceImageMime(p.mediaType) ?? 'image/png',
+        ...(name !== undefined ? { name } : {})
+      }
+    })
     const client = await this.gateway.ensure()
-    // 会话必须已建（renderer 在首条消息前经 chatThreadsNew(projectId) 转正 draft）：
-    // 无线程即协议违约，fail-fast 不静默自动建（自动建无法归属项目，会破坏恒绑定不变式）
-    if (this.thread === null) throw new ServiceError('E_CHAT_NO_THREAD', '无当前会话：先新建会话再发送消息')
-    const thread = this.thread
-    const agent = await this.ensureAgent(client, connector, resolvedModelId)
+    const agent = await this.ensureAgent(client, connector, resolvedModelId, run)
     // 消息历史 SSOT = 快照：每次 run 前从会话历史播种（幂等——继续同一会话时即当前状态）
     agent.restore(thread.history)
-    const runThreadId = thread.meta.id
-    // 在途 run 上下文：事件 threadId 与工具 session 归属锚定本 run（run 中允许切会话）
-    this.runState = { threadId: thread.meta.id, sessionId: thread.sessionId }
+    const runThreadId = run.threadId
+    // 在途 run 上下文（RunState，send 已占位）：事件 threadId 与工具 session 归属锚定本 run
+    // （run 中允许切会话/并行他会话）。live 活投影与 renderer 共享同一折叠状态机，由 emit
+    // 单点累积（run-started 及后续事件经 subscribe → emit 折叠；手动 apply run-started 会双发
+    // 违约）；用户消息不经事件流，在此手动 append（与 renderer 发送路径同语义同序：user 消息
+    // 在前、assistant 容器在后）
+    if (run.live !== null) appendUserMessage(run.live, text, imageProj)
     let resultStatus: ChatRunStatus
     let outputText = ''
     let errorMessage: string | null = null
@@ -680,7 +827,7 @@ export class ChatService {
       errorMessage = result.error?.message ?? null
     } catch (e) {
       // abort 路径：SDK 以异常中断 run；按 abortRequested 区分中止与真错误
-      if (this.abortRequested) {
+      if (run.abortRequested) {
         resultStatus = 'aborted'
       } else {
         resultStatus = 'error'
@@ -689,11 +836,10 @@ export class ChatService {
       }
     }
     // 快照持久化（全量覆盖，自收敛）：失败不吞（日志留痕），不改变 run 终态
-    await this.persistSnapshot(client, runThreadId)
+    await this.persistSnapshot(client, runThreadId, agent)
     // 标题落定（main 单点，全部终态路径执行——重启/切窗/关窗免疫）；失败同样不影响 run 终态
     await this.settleThreadTitle(client, thread, runThreadId)
-    this.emit({ type: 'run-finished', status: resultStatus, outputText, errorMessage })
-    this.runState = null
+    this.emit({ type: 'run-finished', status: resultStatus, outputText, errorMessage }, run)
   }
 
   /**
@@ -715,10 +861,10 @@ export class ChatService {
     }
   }
 
-  private async persistSnapshot(client: GatewayClient, threadId: string): Promise<void> {
-    if (this.agent === null) return
+  /** 快照持久化（per-run agent 引用；全量覆盖，自收敛）。 */
+  private async persistSnapshot(client: GatewayClient, threadId: string, agent: Agent): Promise<void> {
     try {
-      const snap: unknown = this.agent.snapshot()
+      const snap: unknown = agent.snapshot()
       const history = extractSnapshotMessages(snap)
       this.histories.set(threadId, history)
       if (this.thread !== null && this.thread.meta.id === threadId) this.thread = { ...this.thread, history }

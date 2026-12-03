@@ -3,18 +3,18 @@
  * 设置 → MCP 面板（原 McpSettingsDialog 迁移，shadcn-vue 控件化，机制不变）：
  * - 有效面：合并配置 × 连接状态（chat:mcp-servers；打开/保存后触发单飞连接收敛，展示错误）
  * - 配置编辑：项目/全局两层增删改（chat:mcp-config:get / chat:mcp-server:save / chat:mcp-server:delete）；
- *   保存/删除由 main 校验 + 原子写回 + 重建 agent；run 进行中被 E_CHAT_RUNNING 拒绝（内联展示）
+ *   保存/删除由 main 校验 + 原子写盘 + 替换 MCP 控制器（运行中放行，旧控制器延迟销毁，下一 run 生效）
  * - 重载：chat:agent-reload（手工改配置文件后的生效入口），按钮在本面板头
  */
 import { onMounted, ref } from 'vue'
 import { LoaderCircle, Plus, RotateCw, Trash2 } from 'lucide-vue-next'
 import { dialogs } from 'virtual:dialogs'
 import { callShell, ShellError } from '@/lib/shell'
+import { Input } from '@/components/anfo'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'

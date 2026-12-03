@@ -14,6 +14,8 @@ export const IPC = {
   events: 'shell:events',
   /** invoke：读取本窗项目的文件树（受控遍历；无载荷，按 sender 窗口绑定解析项目） */
   fsTree: 'fs:tree',
+  /** invoke：读取本窗项目内单文件做预览（受控读取：路径监禁 + 扩展白名单 + 大小上限）；载荷 {path}（fs:tree 给出的项目内 POSIX 相对路径） */
+  fsRead: 'fs:read',
   /** send：main → renderer，项目文件树变更事件（fs watch 合并去抖后的推送） */
   fsEvents: 'fs:events',
   /** invoke：renderer → main，发送一条用户消息并启动 agent run（连接 = 载荷指定 connector，发送时生效） */
@@ -22,7 +24,7 @@ export const IPC = {
   chatAbort: 'chat:abort',
   /** send：main → renderer，chat 事件流（ChatEvent） */
   chatEvents: 'chat:events',
-  /** invoke：列出 chat 会话（thread）元数据（不含消息；恒绑定本窗项目） */
+  /** invoke：列出 chat 会话（thread）元数据（不含消息；恒绑定本窗项目）；返回 ChatThreadsListPayload（含在途 run 归属） */
   chatThreadsList: 'chat:threads:list',
   /** invoke：新建 chat 会话；载荷可选 {title}（恒绑定本窗项目） */
   chatThreadsNew: 'chat:threads:new',
@@ -62,14 +64,16 @@ export const IPC = {
   projectUpdate: 'project:update',
   /** invoke：登记预检（只读：project.godot / 插件 / 配套补丁探测）；载荷 {dir} */
   projectPrecheck: 'project:precheck',
-  /** invoke：启动项目配套并打开 workspace 窗；载荷 {path}；同项目重复启动 = 聚焦已有窗 */
+  /** invoke：启动项目配套；载荷 {path, mode}——mode=window 额外确保 workspace 窗（重复启动已有窗 = 聚焦，已有静默会话 = 挂窗升级）；mode=silent 只确保配套（不开窗，原地拉起 gateway/editor） */
   appLaunchProject: 'app:launch-project',
-  /** send：main → renderer，项目配套状态流（gateway/editor starting|ready|error） */
+  /** invoke：停止项目配套（gateway+headless 编辑器+试玩实例全套终止；窗开着则一并关闭）；载荷 {path} */
+  appStopProject: 'app:stop-project',
+  /** send：main → renderer，项目配套状态流（gateway/editor starting|ready|error；workspace 横幅消费；launcher 作失效信号重拉 companion-list） */
   companionStatus: 'app:companion-status',
   /** invoke：查询本窗项目配套当前状态（workspace 窗刷新/重载后重播 main 单源状态；无配套窗返回 null） */
   appCompanionStatusOf: 'app:companion-status-of',
-  /** invoke：查询当前运行中的项目 id 列表（manager 运行中徽标） */
-  appRunningProjects: 'app:running-projects',
+  /** invoke：查询全部运行中配套的运行信息（launcher 运行信息块数据源；含状态/窗口开合/地址/token） */
+  appCompanionList: 'app:companion-list',
   /** invoke：原生目录选择（openDirectory+createDirectory）；载荷 {title, defaultPath?}（defaultPath 非空 = 起始目录，缺省回落用户文档目录）；返回绝对路径或 null */
   dialogPickDirectory: 'dialog:pick-directory'
 } as const
@@ -141,7 +145,17 @@ export const ErrorCode = {
   /** 当前没有可解除的收编 */
   NotEmbedded: 'E_NOT_EMBEDDED',
   /** 场景启动参数非法（越界/绝对路径/空段/非场景扩展名/文件不存在） */
-  GodotBadScene: 'E_GODOT_BAD_SCENE'
+  GodotBadScene: 'E_GODOT_BAD_SCENE',
+  /** fs:read 路径非法（绝对路径/反斜杠/空段/.. 段/越出项目根） */
+  FsBadPath: 'E_FS_BAD_PATH',
+  /** fs:read 目标不存在（或不是常规文件） */
+  FsNotFound: 'E_FS_NOT_FOUND',
+  /** fs:read 目标类型不支持预览（扩展名不在白名单，或文本白名单内但内容为二进制） */
+  FsUnsupported: 'E_FS_UNSUPPORTED',
+  /** fs:read 目标超过预览大小上限 */
+  FsTooLarge: 'E_FS_TOO_LARGE',
+  /** fs:read 读盘失败（IO/权限） */
+  FsReadFailed: 'E_FS_READ_FAILED'
 } as const
 
 /** 统一响应信封：c=0 正常；c 为业务错误码字符串时 data 恒为 null、message 仅展示。 */
@@ -175,6 +189,18 @@ export interface FsNode {
 /** 项目文件树变更事件（fs watch 合并去抖后的推送；renderer 收到即重调 fs:tree）。 */
 export type FsChangedEvent = { type: 'fs-changed' }
 
+/** fs:read 判别返回：文本（超限截断标记）/ 图片（dataUrl 直渲）。 */
+export type FsReadResult =
+  | { kind: 'text'; content: string; /** 超 FS_READ_TEXT_MAX_BYTES 截断 */ truncated: boolean; /** 文件完整字节大小 */ size: number }
+  | { kind: 'image'; dataUrl: string; size: number }
+
+/** 载荷守卫：{path} 项目内相对路径（非空）。 */
+export function isFsReadPayload(v: unknown): v is { path: string } {
+  if (typeof v !== 'object' || v === null) return false
+  const p = (v as Record<string, unknown>)['path']
+  return typeof p === 'string' && p !== ''
+}
+
 /* ============================== chat（M3） ============================== */
 
 /** 一次 agent run 的终态：正常完成 / 被中止 / 出错。 */
@@ -189,6 +215,7 @@ export type ChatEvent =
   | { type: 'run-started'; threadId: string }
   | { type: 'reasoning-delta'; threadId: string; text: string }
   | { type: 'text-delta'; threadId: string; text: string }
+  | { type: 'tool-call-preparing'; threadId: string }
   | { type: 'tool-call'; threadId: string; toolCallId: string; toolName: string; input: unknown }
   | { type: 'tool-result'; threadId: string; toolCallId: string; output: unknown; isError: boolean }
   | {
@@ -245,6 +272,9 @@ export interface ChatMessage {
 export interface ChatProjection {
   messages: ChatMessage[]
   isRunning: boolean
+  /** 模型正在流式生成工具入参（SDK tool-call-delta 的瞬态信号；非 part 不落 messages，
+   *  快照装载天然无残留）。tool-started / run 起止清零。 */
+  toolPreparing: boolean
   /** 最近一次 error 终态的 errorMessage；run-started 时清空。 */
   lastError: string | null
   /** 当前 run 的 assistant 消息 id（isRunning=false 时为 null）——折叠状态机游标。 */
@@ -334,10 +364,32 @@ export interface ChatThreadMeta {
   updatedAt: string
 }
 
-/** 切换会话的返回：元数据 + 快照投影出的历史消息（无快照时 messages 为空数组）。 */
+/** chat 会话列表返回（chat:threads:list）：元数据 + 在途 run 归属（刷新/装载后恢复侧栏运行指示单源）。 */
+export interface ChatThreadsListPayload {
+  threads: ChatThreadMeta[]
+  /**
+   * 在途 run 的会话 id 集（多会话并行，每会话独立 run）；空数组 = 无在途 run。
+   * 单源 = main runState（Map<threadId, RunState>），事件流是权威推面，此值供装载恢复。
+   */
+  runningThreadIds: string[]
+}
+
+/**
+ * 切换会话的返回：元数据 + 快照投影出的历史消息（无快照时 messages 为空数组）。
+ * running=true = 该会话存在在途 run：messages 已并入 main 活投影（run 期间累积的
+ * 用户消息与 assistant 流式内容，刷新/切会话后由此完整恢复），后续 IPC 事件将按
+ * 续流状态（resumeLiveRun）继续折叠进尾部 assistant 消息。
+ */
 export interface ChatThreadPayload {
   thread: ChatThreadMeta
   messages: ChatMessage[]
+  running: boolean
+  /**
+   * 该会话快照记录的上次 run 失败原因（快照 status=failed 时为错误文本；成功/中止为 null，
+   * SSOT = AgentRuntimeStateSnapshot.lastError，SDK 在成功 run 后清除）。
+   * renderer 装载时恢复错误横幅——run 级失败（供应商配额/网络等）跨切会话/刷新可见不静默。
+   */
+  lastError: string | null
 }
 
 /** 载荷守卫：{title?}（title 可省略或空串 → main 取默认标题；会话恒绑定本窗项目）。 */
@@ -597,6 +649,53 @@ export type CompanionStatus = {
   editor: 'starting' | 'ready' | 'error'
   /** error 时的结构化说明（code: message） */
   detail: string | null
+}
+
+/** 运行中配套的接口地址组（companionAddresses 单点生成；全部 loopback）。 */
+export interface CompanionAddresses {
+  /** gateway HTTP 面（工具 + /health + 审计 + /mcp） */
+  httpUrl: string
+  /** 编辑器插件拨入的 WS listener */
+  wsUrl: string
+  /** streamable-HTTP MCP 端点（Bearer token 鉴权） */
+  mcpUrl: string
+}
+
+/** 全部运行中配套的运行信息（app:companion-list 返回面；launcher 运行信息块数据源）。 */
+export interface CompanionRuntimeInfo extends CompanionStatus {
+  /** workspace 窗是否已开（false = 静默运行，行内「打开窗口」入口可见） */
+  windowOpen: boolean
+  /** 关窗语义：true = 静默起源（关窗仅脱钩，配套继续运行，「打开窗口」常驻）；false = 窗起源（关窗即停配套） */
+  detachOnClose: boolean
+  addresses: CompanionAddresses
+  /** gateway HTTP 面凭证（掩码展示 + 复制完整值；仅本壳与子进程共享、仅监听 loopback）；null = sidecar 尚未 spawn（启动极早期） */
+  token: string | null
+}
+
+/** 接口地址组生成（唯一生成点；main listInfo 投影消费，renderer 只展示不重组）。 */
+export function companionAddresses(httpPort: number, wsPort: number): CompanionAddresses {
+  const httpUrl = `http://127.0.0.1:${String(httpPort)}`
+  return {
+    httpUrl,
+    wsUrl: `ws://127.0.0.1:${String(wsPort)}`,
+    mcpUrl: `${httpUrl}/mcp`
+  }
+}
+
+/** 启动模式：window = 确保配套 + 确保 workspace 窗；silent = 只确保配套（不开窗）。 */
+export type LaunchMode = 'window' | 'silent'
+
+/** app:launch-project 载荷：{path, mode}。 */
+export interface LaunchProjectPayload {
+  path: string
+  mode: LaunchMode
+}
+
+/** 载荷守卫：{path, mode}。 */
+export function isLaunchProjectPayload(v: unknown): v is LaunchProjectPayload {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return typeof r['path'] === 'string' && r['path'] !== '' && (r['mode'] === 'window' || r['mode'] === 'silent')
 }
 
 /** test_run 返回（agent 工具面专用；壳 UI 不直接消费）。 */

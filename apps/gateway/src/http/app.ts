@@ -1,5 +1,5 @@
 /**
- * HTTP 聚合面（唯一工具入口 + chat 会话面 + 只读审计 + godot-ai 发现端点）。
+ * HTTP 聚合面（唯一工具入口 + MCP streamable-HTTP 面 + chat 会话面 + 只读审计 + godot-ai 发现端点）。
  * 鉴权 fail-closed（承前代 F2）：未配置 ANFOGAME_GATEWAY_TOKEN 时除 /health 与
  * /godot-ai/status 外全部 401 E_AUTH_REQUIRED——无凭证即拒绝，不做降级。
  * /godot-ai/status 用 godot-ai capability bearer（独立密钥，插件生命周期探活用）。
@@ -10,6 +10,7 @@
  */
 
 import { Hono, type Context } from 'hono'
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import type { ZodType } from 'zod'
 import {
   beginSession,
@@ -36,6 +37,7 @@ import {
   type ChatThreadMetaDto
 } from './api'
 import type { Runtime } from '../runtime'
+import { createMcpServer } from '../mcp-server'
 import { logger } from '../logger'
 
 /** chat thread 行 → 元数据 DTO（剥快照）。 */
@@ -116,6 +118,30 @@ export function buildApp(runtime: Runtime): Hono {
   app.use('/sessions', gatewayTokenGuard)
   app.use('/chat-threads', gatewayTokenGuard)
   app.use('/chat-threads/*', gatewayTokenGuard)
+  app.use('/mcp', gatewayTokenGuard)
+
+  /* ----------------------- MCP streamable-HTTP 面（外部客户端直连，工具面同源） ----------------------- */
+
+  // stateless 模式：每请求独立 server + transport（sessionIdGenerator undefined → 无 session 表），
+  // enableJsonResponse 强制单 JSON 响应（无 SSE 流，finally 即终结安全）；凭证 = 工具面同一 token（fail-closed）。
+  app.post('/mcp', async (c) => {
+    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+    const server = createMcpServer(runtime, 'mcp-http', null)
+    try {
+      await server.connect(transport)
+      return await transport.handleRequest(c.req.raw)
+    } finally {
+      await transport.close()
+      await server.close()
+    }
+  })
+  // stateless 不提供 SSE 监听流与 session 删除（MCP 规范允许 405）
+  app.get('/mcp', (c) =>
+    c.json(err(ErrorCode.BadRequest, 'MCP HTTP 面为 stateless：仅支持 POST（GET/SSE 监听流未启用）'), 405)
+  )
+  app.delete('/mcp', (c) =>
+    c.json(err(ErrorCode.BadRequest, 'MCP HTTP 面为 stateless：无 session 可删除'), 405)
+  )
 
   /* ----------------------- 工具面（唯一入口，作用于 boot 绑定项目） ----------------------- */
 

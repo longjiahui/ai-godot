@@ -10,6 +10,7 @@
     "gateway:mcp": "pnpm --filter @anfogame/gateway mcp",
     "contract:gen": "node scripts/contract-gen.mjs",
     "contract:check": "node scripts/contract-gen.mjs --check",
+    "sand3d:setup": "node scripts/sand3d-setup.mjs",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "verify": "pnpm contract:check && pnpm build && pnpm typecheck && pnpm test"

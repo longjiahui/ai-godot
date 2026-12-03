@@ -16,6 +16,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ComposerPrimitiveInput, ComposerPrimitiveSend, ComposerPrimitiveCancel } from '@assistant-ui/vue'
 import { Image as ImageIcon, Paperclip, SendHorizonal, Square, TriangleAlert, X } from 'lucide-vue-next'
 import { CHAT_IMAGE_LIMITS } from '../../../shared/ipc'
+import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/composables/useWorkspace'
 import { useStageChat } from '@/composables/useStageChat'
 import { useConnectors } from '@/composables/useConnectors'
@@ -94,16 +95,16 @@ onMounted(() => {
       v-if="sendError !== null"
       data-testid="stage-send-error"
       variant="destructive"
-      class="mx-3 mb-1 rounded-md px-2 py-1 text-[11px]"
+      class="mx-3 mb-1 w-auto min-w-0 rounded-md px-2 py-1 text-[11px] [overflow-wrap:anywhere]"
     >
       {{ sendError.code }}：{{ sendError.message }}
     </Alert>
 
-    <!-- 附件暂存条（发送前预览/移除；发送即被消费清空） -->
+    <!-- 附件暂存条（发送前预览/移除；发送即被消费清空；预览源 = dataUrl，与载荷同串——CSP img-src 不放行 blob:） -->
     <div v-if="attachments.length > 0" data-testid="composer-attachments" class="flex flex-wrap gap-1.5 px-3 pt-2">
       <div v-for="a in attachments" :key="a.key" class="relative">
         <img
-          :src="a.previewUrl"
+          :src="a.dataUrl"
           :alt="a.name"
           :title="a.name"
           class="size-11 rounded-sm object-cover ring-1 ring-inset ring-border"
@@ -197,8 +198,7 @@ onMounted(() => {
         <TooltipTrigger as-child>
           <ComposerPrimitiveSend
             data-testid="composer-send"
-            :class="buttonVariants({ size: 'icon' })"
-            class="size-7 rounded-md [&_svg]:size-3.5"
+            :class="cn(buttonVariants({ size: 'icon' }), 'size-7 rounded-md [&_svg]:size-3.5')"
             :disabled="sendBlocked"
           >
             <SendHorizonal class="size-3.5" />
@@ -210,8 +210,7 @@ onMounted(() => {
         <TooltipTrigger as-child>
           <ComposerPrimitiveCancel
             data-testid="composer-cancel"
-            :class="buttonVariants({ variant: 'outline', size: 'icon' })"
-            class="size-7 rounded-md border-destructive/50 text-destructive hover:bg-destructive/10 [&_svg]:size-3"
+            :class="cn(buttonVariants({ variant: 'outline', size: 'icon' }), 'size-7 rounded-md border-destructive/50 text-destructive hover:bg-destructive/10 [&_svg]:size-3')"
           >
             <Square class="size-3" />
           </ComposerPrimitiveCancel>

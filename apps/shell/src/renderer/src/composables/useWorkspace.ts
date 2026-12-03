@@ -7,7 +7,7 @@
 import { computed, ref } from 'vue'
 import type { ChatThreadMeta } from '../../../shared/ipc'
 import { CHAT_THREAD_PLACEHOLDER_TITLE } from '../../../shared/title'
-import { ShellError, callShell } from '@/lib/shell'
+import { ShellError, isShellError, callShell } from '@/lib/shell'
 
 /** 会话（renderer 投影）：gateway thread + 本地 draft 占位。 */
 export interface Session {
@@ -20,7 +20,8 @@ export interface Session {
 
 const sessions = ref<Session[]>([])
 const selectedSessionId = ref<string | null>(null)
-const runningThreadId = ref<string | null>(null)
+/** 在途 run 的会话 id 集（多会话并行；单源 = main runState，事件流是权威推面） */
+const runningThreadIds = ref<string[]>([])
 const loadingSessions = ref(false)
 const lastError = ref<{ code: string; message: string } | null>(null)
 
@@ -30,11 +31,13 @@ export function useWorkspace() {
   async function loadSessions(): Promise<void> {
     loadingSessions.value = true
     try {
-      const threads = await callShell(window.shell.chatThreadsList())
+      const payload = await callShell(window.shell.chatThreadsList())
+      // 运行指示与 main 单源对齐（刷新/重载后由此恢复在途 run 指示；事件流是权威推面）
+      runningThreadIds.value = payload.runningThreadIds
       // draft 占位与真实列表合并（draft 是本地态，gateway 上不存在）
       const drafts = sessions.value.filter((s) => s.draft)
       sessions.value = [
-        ...threads.map((t) => ({ id: t.id, projectId: t.projectId, title: t.title })),
+        ...payload.threads.map((t) => ({ id: t.id, projectId: t.projectId, title: t.title })),
         ...drafts
       ]
       // 选中回落：选中会话不在列表 → 首个
@@ -43,7 +46,12 @@ export function useWorkspace() {
       }
       lastError.value = null
     } catch (e) {
-      if (e instanceof Error && 'code' in e) lastError.value = { code: (e as { code: string }).code, message: e.message }
+      // 全量失败可见（不静默）：业务错误用其 code，传输层异常（main rethrow / 网络失败，
+      // 普通 Error 无 code）统一归 E_SESSIONS_LOAD——否则列表空载且无横幅，表现为「会话消失」
+      lastError.value = {
+        code: isShellError(e) ? e.code : 'E_SESSIONS_LOAD',
+        message: e instanceof Error ? e.message : String(e)
+      }
       throw e
     } finally {
       loadingSessions.value = false
@@ -77,9 +85,9 @@ export function useWorkspace() {
     selectedSessionId.value = thread.id
   }
 
-  /** 归档会话（软删）：运行中拒绝由 main fail-fast；此处前置阻断当前运行会话。 */
+  /** 归档会话（软删）：仅目标会话运行中拒绝（main 同不变式 fail-fast）；此处前置阻断当前运行会话。 */
   async function archiveSession(id: string): Promise<void> {
-    if (runningThreadId.value === id) {
+    if (runningThreadIds.value.includes(id)) {
       throw new ShellError('E_CHAT_RUNNING', '会话运行中，请先停止再归档')
     }
     await callShell(window.shell.chatThreadsArchive(id))
@@ -94,7 +102,7 @@ export function useWorkspace() {
     sessions,
     selectedSessionId,
     selectedSession,
-    runningThreadId,
+    runningThreadIds,
     loadingSessions,
     lastError,
     loadSessions,

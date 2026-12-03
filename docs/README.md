@@ -15,6 +15,7 @@
 - [gateway-shell-protocol.md](specs/gateway-shell-protocol.md) — gateway ↔ 壳协议描述；契约 SSOT = `apps/gateway/openapi.yml` / `asyncapi.yml` + 生成物（contract:gen/check 管线）
 - [clineSDK.md](specs/clineSDK.md) — 壳内 chat agent 运行时选型（Cline SDK，2026-12-01 定稿）
 - [assistant-ui/vue.md](specs/assistant-ui/vue.md) — chat 面板 UI 层选型（assistant-ui Vue 绑定，2026-12-01 定稿）
+- [sand3d.md](specs/sand3d.md) — sand3d 3D 资产生成模块（gateway 工具面：sand3d_run/sand3d_docs、uv 运行时、监禁与信任模型、vendored docs，2026-12-03 落地）
 
 **planAndReports/**
 - [ai-godot-场景预览可行性分析与落地说明.md](planAndReports/ai-godot-场景预览可行性分析与落地说明.md) — 场景预览（运行式收编）可行性 + 落地步骤，待实施（2026-12-02）

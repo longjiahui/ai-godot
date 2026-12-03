@@ -11,6 +11,7 @@ import {
   type ChatSendImage,
   type ChatThreadMeta,
   type ChatThreadPayload,
+  type ChatThreadsListPayload,
   type CompanionStatus,
   type ConnectorSaveInput,
   type ConnectorTestResult,
@@ -20,6 +21,9 @@ import {
   type Envelope,
   type FsChangedEvent,
   type FsNode,
+  type FsReadResult,
+  type CompanionRuntimeInfo,
+  type LaunchMode,
   type McpConfigLayer,
   type McpConfigPayload,
   type McpServerEntryDto,
@@ -51,10 +55,13 @@ const api = {
     ipcRenderer.invoke(IPC.dialogPickDirectory, { title, ...(defaultPath === undefined ? {} : { defaultPath }) }),
 
   /* ----------------------------- 应用（窗口流转） ----------------------------- */
-  /** 启动项目配套并打开 workspace 窗（同项目重复启动 = 聚焦已有窗）；返回项目元数据 */
-  appLaunchProject: (path: string): Promise<Envelope<ProjectMeta>> => ipcRenderer.invoke(IPC.appLaunchProject, { path }),
-  /** 当前运行中的项目 id 列表（manager 运行中徽标） */
-  appRunningProjects: (): Promise<Envelope<string[]>> => ipcRenderer.invoke(IPC.appRunningProjects),
+  /** 启动项目配套；mode=window 额外开 workspace 窗（重复启动已有窗 = 聚焦，已有静默会话 = 挂窗升级）；返回项目元数据 */
+  appLaunchProject: (path: string, mode: LaunchMode): Promise<Envelope<ProjectMeta>> =>
+    ipcRenderer.invoke(IPC.appLaunchProject, { path, mode }),
+  /** 停止项目配套（gateway/编辑器/试玩实例全套终止；窗开着则一并关闭） */
+  appStopProject: (path: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.appStopProject, { path }),
+  /** 全部运行中配套的运行信息（状态/窗口开合/地址/token；launcher 运行信息块数据源） */
+  appCompanionList: (): Promise<Envelope<CompanionRuntimeInfo[]>> => ipcRenderer.invoke(IPC.appCompanionList),
   /** 查询本窗项目配套当前状态（main 单源；workspace 窗刷新后重播用；非 workspace 窗返回 null） */
   appCompanionStatusOf: (): Promise<Envelope<CompanionStatus | null>> =>
     ipcRenderer.invoke(IPC.appCompanionStatusOf),
@@ -78,8 +85,8 @@ const api = {
     }),
   /** 本地 File 的绝对路径（Electron ≥32 renderer 无 File.path；文件选择/拖拽附件取路径用） */
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
-  /** 中止当前 run */
-  chatAbort: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatAbort),
+  /** 中止指定会话的在途 run（多会话并行：按 threadId 定向；无该 run 时 main 侧无害 no-op） */
+  chatAbort: (threadId: string): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.chatAbort, { threadId }),
   /** 订阅 chat 事件流；返回取消订阅函数 */
   onChatEvent: (cb: (ev: ChatEvent) => void): (() => void) => {
     const listener = (_e: unknown, ev: ChatEvent): void => cb(ev)
@@ -88,8 +95,8 @@ const api = {
       ipcRenderer.removeListener(IPC.chatEvents, listener)
     }
   },
-  /** 列出 chat 会话元数据（恒绑定本窗项目） */
-  chatThreadsList: (): Promise<Envelope<ChatThreadMeta[]>> => ipcRenderer.invoke(IPC.chatThreadsList),
+  /** 列出 chat 会话元数据（恒绑定本窗项目；含在途 run 归属） */
+  chatThreadsList: (): Promise<Envelope<ChatThreadsListPayload>> => ipcRenderer.invoke(IPC.chatThreadsList),
   /** 新建 chat 会话（title 可省略） */
   chatThreadsNew: (title?: string): Promise<Envelope<ChatThreadMeta>> =>
     ipcRenderer.invoke(IPC.chatThreadsNew, title === undefined ? {} : { title }),
@@ -134,6 +141,8 @@ const api = {
   release: (): Promise<Envelope<null>> => ipcRenderer.invoke(IPC.release),
   /** 读取本窗项目文件树（受控遍历；无载荷，按窗绑定解析） */
   fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
+  /** 读取本窗项目内单文件预览内容（受控读取：路径监禁 + 扩展白名单 + 大小上限；path = fs:tree 给出的相对路径） */
+  fsRead: (path: string): Promise<Envelope<FsReadResult>> => ipcRenderer.invoke(IPC.fsRead, { path }),
   /** 订阅项目文件树变更流（main 合并去抖后推送）；返回取消订阅函数 */
   onFsEvent: (cb: (ev: FsChangedEvent) => void): (() => void) => {
     const listener = (_e: unknown, ev: FsChangedEvent): void => cb(ev)
