@@ -4,9 +4,9 @@ declare module "virtual:dialogs" {
 	type _C = import("vue").Component;
 	type _CE<T extends _C> = T extends new (...args: any) => infer E ? E : T extends (props: any, ctx: any, expose: (exposed: infer E) => any, ...args: any) => any ? NonNullable<E> : {};
 	type _CP<T extends _C> = T extends new (...args: any) => { $props: infer P } ? NonNullable<P> : T extends (props: infer P, ...args: any) => any ? P : {};
-	type _DE<T> = import("../../../../../node_modules/.pnpm/@anfo+vite-dialogs-plugin@1_bb315632ca3bfd1d7ac3788b78e77ada/node_modules/@anfo/vite-dialogs-plugin/dist/runtime").DialogExposed<T>;
-	type _DS<T> = import("../../../../../node_modules/.pnpm/@anfo+vite-dialogs-plugin@1_bb315632ca3bfd1d7ac3788b78e77ada/node_modules/@anfo/vite-dialogs-plugin/dist/runtime").DialogSettledResult<T>;
-	type _DR = import("../../../../../node_modules/.pnpm/@anfo+vite-dialogs-plugin@1_bb315632ca3bfd1d7ac3788b78e77ada/node_modules/@anfo/vite-dialogs-plugin/dist/runtime").DialogRejectedResult;
+	type _DE<T> = import("../../../../../node_modules/.pnpm/@anfo+vite-dialogs-plugin@1_ca981d88c48e1b320c6a33e88a271265/node_modules/@anfo/vite-dialogs-plugin/dist/runtime").DialogExposed<T>;
+	type _DS<T> = import("../../../../../node_modules/.pnpm/@anfo+vite-dialogs-plugin@1_ca981d88c48e1b320c6a33e88a271265/node_modules/@anfo/vite-dialogs-plugin/dist/runtime").DialogSettledResult<T>;
+	type _DR = import("../../../../../node_modules/.pnpm/@anfo+vite-dialogs-plugin@1_ca981d88c48e1b320c6a33e88a271265/node_modules/@anfo/vite-dialogs-plugin/dist/runtime").DialogRejectedResult;
 	type _IK = "key" | "ref" | "ref_for" | "ref_key" | "class" | "style" | `on${string}`;
 	type _P<T extends _C> = Omit<_CP<T>, _IK>;
 	type _RK<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];

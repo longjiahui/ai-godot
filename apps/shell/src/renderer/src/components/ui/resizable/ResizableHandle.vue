@@ -1,21 +1,14 @@
 <script setup lang="ts">
-// 分隔拖拽条：默认 1px bg-border 线 + after 伪元素外扩命中区（横向组左右各一档、
-// 纵向组上下各一档），方向随所属 Group 自动切换；focus ring 高亮；键盘可达（方向键调整）。
-// withHandle = 居中把手视觉；自定义把手用默认插槽替换。
-import type { HTMLAttributes } from 'vue'
-import { computed } from 'vue'
 import type { SplitterResizeHandleEmits, SplitterResizeHandleProps } from 'reka-ui'
+import type { HTMLAttributes } from 'vue'
+import { reactiveOmit } from '@vueuse/core'
+import { cn } from 'cn'
 import { SplitterResizeHandle, useForwardPropsEmits } from 'reka-ui'
-import { cn } from '@/lib/utils'
 
-const props = defineProps<SplitterResizeHandleProps & { class?: HTMLAttributes['class']; withHandle?: boolean }>()
-
+const props = defineProps<SplitterResizeHandleProps & { class?: HTMLAttributes['class'], withHandle?: boolean }>()
 const emits = defineEmits<SplitterResizeHandleEmits>()
 
-const delegatedProps = computed(() => {
-  const { class: _ignored, withHandle: _withHandleIgnored, ...rest } = props
-  return rest
-})
+const delegatedProps = reactiveOmit(props, 'class', 'withHandle')
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
 </script>
 
@@ -23,17 +16,12 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
   <SplitterResizeHandle
     data-slot="resizable-handle"
     v-bind="forwarded"
-    :class="
-      cn(
-        'bg-border focus-visible:ring-ring relative flex w-px items-center justify-center after:absolute after:inset-y-0 after:left-0 after:w-1 after:-translate-x-px focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-offset-1 focus-visible:ring-offset-background data-[orientation=vertical]:h-px data-[orientation=vertical]:w-full data-[orientation=vertical]:after:left-0 data-[orientation=vertical]:after:h-1 data-[orientation=vertical]:after:w-full data-[orientation=vertical]:after:-translate-y-px [&[data-orientation=vertical]>div]:rotate-90',
-        props.class
-      )
-    "
+    :class="cn('relative flex w-px items-center justify-center bg-border ring-offset-background after:absolute after:inset-y-0 after:left-1/2 after:w-1 after:-translate-x-1/2 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden data-[orientation=vertical]:h-px data-[orientation=vertical]:w-full data-[orientation=vertical]:after:left-0 data-[orientation=vertical]:after:h-1 data-[orientation=vertical]:after:w-full data-[orientation=vertical]:after:translate-x-0 data-[orientation=vertical]:after:-translate-y-1/2 [&[data-orientation=vertical]>div]:rotate-90', props.class)"
   >
-    <slot v-if="props.withHandle">
-      <div class="bg-border z-10 flex h-4 w-3 items-center justify-center rounded-sm border bg-background">
-        <div class="bg-border z-10 h-1/2 w-[2px] rounded-full" />
+    <template v-if="props.withHandle">
+      <div class="bg-border h-6 w-1 rounded-lg z-10 flex shrink-0">
+        <slot />
       </div>
-    </slot>
+    </template>
   </SplitterResizeHandle>
 </template>

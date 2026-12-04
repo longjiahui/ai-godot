@@ -90,7 +90,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex flex-none flex-col" @dragover.prevent @drop.prevent="onDrop">
+  <div class="flex flex-none flex-col border-t bg-card" @dragover.prevent @drop.prevent="onDrop">
     <Alert
       v-if="sendError !== null"
       data-testid="stage-send-error"
