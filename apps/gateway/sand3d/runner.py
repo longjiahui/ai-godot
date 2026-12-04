@@ -135,6 +135,11 @@ def render_preview(png_path: str) -> dict:
     cam_obj.location = center + direction * radius * 2.8
     cam_obj.rotation_euler = (center - cam_obj.location).to_track_quat("-Z", "Y").to_euler()
     cam_data.lens = 50
+    # 裁剪面随包围盒半径自适应：Blender 相机默认 clip_end（~1000 场景单位）对
+    # 毫米制真实尺度模型太近，整机被裁到远裁剪面之外，预览只剩世界底色纯灰
+    # （programmer_desk 全灰即此因；相机距 = radius*2.8，取 radius*10 留足余量）
+    cam_data.clip_start = max(radius * 0.01, 0.05)
+    cam_data.clip_end = max(radius * 10.0, 1000.0)
     scene.camera = cam_obj
 
     # 程序未布光时注入默认灯光（能量随尺度缩放；预览需要可读轮廓与阴影）
