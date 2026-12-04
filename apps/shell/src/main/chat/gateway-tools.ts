@@ -10,6 +10,7 @@
 import { createTool, type AgentTool } from '@cline/sdk'
 import { z } from 'zod'
 import { TOOL_DESCRIPTIONS, TOOL_NAMES, TOOL_SCHEMAS, type ToolName } from '@anfogame/gateway/schema'
+import { toChatToolParts } from '@anfogame/gateway/image'
 import type { ToolOutcome } from '../gateway/client'
 
 /**
@@ -18,7 +19,12 @@ import type { ToolOutcome } from '../gateway/client'
  */
 export type GatewayToolExecutor = (name: ToolName, args: unknown) => Promise<ToolOutcome>
 
-/** 构建全部 gateway 工具的 SDK 定义（schema 经 zod→JSON Schema 一次转换）。 */
+/**
+ * 构建全部 gateway 工具的 SDK 定义（schema 经 zod→JSON Schema 一次转换）。
+ * 图像交付（SSOT = @anfogame/gateway/image）：结果含合法 image 载荷 → execute 返回
+ * Cline SDK Form A parts 数组（[{type:'text'},{type:'image',data,mediaType}]），模型可见图像；
+ * isError 结果不夹图（SDK 对 isError 不做图像提取，夹图会整包退化为文本）。
+ */
 export function buildGatewayTools(executor: GatewayToolExecutor): AgentTool[] {
   return TOOL_NAMES.map((name) =>
     createTool({
@@ -29,7 +35,11 @@ export function buildGatewayTools(executor: GatewayToolExecutor): AgentTool[] {
       inputSchema: z.toJSONSchema(TOOL_SCHEMAS[name]),
       execute: async (input: unknown) => {
         const outcome = await executor(name, input)
-        if (outcome.ok) return { output: outcome.data }
+        if (outcome.ok) {
+          const parts = toChatToolParts(outcome.data)
+          if (parts !== null) return parts
+          return { output: outcome.data }
+        }
         return {
           output: { code: outcome.errorCode ?? 'E_GATEWAY_UNREACHABLE', message: outcome.errorMessage ?? 'gateway 工具调用失败' },
           isError: true

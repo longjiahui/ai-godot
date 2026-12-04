@@ -56,4 +56,44 @@ describe('gateway 工具面 drift 契约', () => {
     expect(errResult.isError).toBe(true)
     expect(errResult.output).toEqual({ code: 'E_X', message: '坏了对吧' })
   })
+
+  it('executor 成功 outcome 含合法 image → Cline SDK Form A parts（模型可见图像）', async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const tools = buildGatewayTools(async (name) =>
+      name === 'snapshot_scene'
+        ? { ok: true, data: { path: '.anfogame/snapshots/a.png', image: { data: png, mediaType: 'image/png' } } }
+        : { ok: false, errorCode: 'E_X', errorMessage: 'x' }
+    )
+    const ctx = { agentId: 'test', iteration: 0 }
+    const result = (await tools.find((t) => t.name === 'snapshot_scene')!.execute({}, ctx)) as Array<{
+      type: string
+      text?: string
+      data?: string
+      mediaType?: string
+    }>
+    expect(Array.isArray(result)).toBe(true)
+    expect(result).toHaveLength(2)
+    expect(result[0]?.type).toBe('text')
+    expect(result[1]).toEqual({ type: 'image', data: png, mediaType: 'image/png' })
+    // text 块保持 {output:...} 形状且载荷摘除（防双份 base64 进上下文）
+    const textPart = JSON.parse(result[0]?.text ?? '{}') as { output: { image: { data: string } } }
+    expect(textPart.output.image.data).not.toBe(png)
+    expect(textPart.output.image.data).toContain('image content block')
+  })
+
+  it('executor isError 结果不夹图（SDK 对 isError 不做图像提取，夹图整包退化为文本）', async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const tools = buildGatewayTools(async () => ({
+      ok: false,
+      errorCode: 'E_SNAPSHOT_EMPTY',
+      errorMessage: '无可渲染内容'
+    }))
+    const ctx = { agentId: 'test', iteration: 0 }
+    const result = (await tools.find((t) => t.name === 'snapshot_asset')!.execute({}, ctx)) as {
+      output: unknown
+      isError?: boolean
+    }
+    expect(result.isError).toBe(true)
+    expect(Array.isArray(result.output)).toBe(false)
+  })
 })

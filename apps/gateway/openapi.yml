@@ -83,6 +83,9 @@ paths:
               - editor_docs
               - sand3d_run
               - sand3d_docs
+              - snapshot_scene
+              - snapshot_asset
+              - game_frame
         - name: x-anfogame-session
           in: header
           required: false
@@ -438,6 +441,12 @@ components:
             - E_SAND3D_ENV_MISSING
             - E_SAND3D_PROGRAM_FAILED
             - E_SAND3D_DOCS_MISSING
+            - E_SNAPSHOT_NOT_IMPORTED
+            - E_SNAPSHOT_EMPTY
+            - E_SNAPSHOT_FAILED
+            - E_GAMEFRAME_RUN_FAILED
+            - E_GAMEFRAME_NOT_READY
+            - E_GAMEFRAME_CAPTURE_EMPTY
             - E_EDITOR_DOCS_MISSING
             - E_INTERNAL
         data: { type: 'null' }

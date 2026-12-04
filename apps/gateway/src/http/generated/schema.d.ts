@@ -239,7 +239,7 @@ export interface components {
              * @description gateway 业务错误码（ErrorCode 全集）
              * @enum {string}
              */
-            c: "E_BAD_REQUEST" | "E_AUTH_REQUIRED" | "E_CHAT_THREAD_NOT_FOUND" | "E_PROJECT_INVALID" | "E_PATH_ESCAPED" | "E_PORT_OCCUPIED" | "E_GODOT_MISSING" | "E_GODOT_SPAWN_FAILED" | "E_EDITOR_DOWN" | "E_TEST_FAILED" | "E_TIMEOUT" | "E_GODOT_AI" | "E_SAND3D_ENV_MISSING" | "E_SAND3D_PROGRAM_FAILED" | "E_SAND3D_DOCS_MISSING" | "E_EDITOR_DOCS_MISSING" | "E_INTERNAL";
+            c: "E_BAD_REQUEST" | "E_AUTH_REQUIRED" | "E_CHAT_THREAD_NOT_FOUND" | "E_PROJECT_INVALID" | "E_PATH_ESCAPED" | "E_PORT_OCCUPIED" | "E_GODOT_MISSING" | "E_GODOT_SPAWN_FAILED" | "E_EDITOR_DOWN" | "E_TEST_FAILED" | "E_TIMEOUT" | "E_GODOT_AI" | "E_SAND3D_ENV_MISSING" | "E_SAND3D_PROGRAM_FAILED" | "E_SAND3D_DOCS_MISSING" | "E_SNAPSHOT_NOT_IMPORTED" | "E_SNAPSHOT_EMPTY" | "E_SNAPSHOT_FAILED" | "E_GAMEFRAME_RUN_FAILED" | "E_GAMEFRAME_NOT_READY" | "E_GAMEFRAME_CAPTURE_EMPTY" | "E_EDITOR_DOCS_MISSING" | "E_INTERNAL";
             data: null;
             message: string;
         };
@@ -376,7 +376,7 @@ export interface operations {
             };
             path: {
                 /** @description 工具名（与 gateway schema SSOT 的 TOOL_NAMES 一致；壳侧 typecheck AssertEqual 锁定） */
-                name: "test_run" | "editor_start" | "editor_stop" | "editor_status" | "editor_call" | "editor_docs" | "sand3d_run" | "sand3d_docs";
+                name: "test_run" | "editor_start" | "editor_stop" | "editor_status" | "editor_call" | "editor_docs" | "sand3d_run" | "sand3d_docs" | "snapshot_scene" | "snapshot_asset" | "game_frame";
             };
             cookie?: never;
         };

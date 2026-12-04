@@ -6,8 +6,10 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { ErrorCode, GatewayError } from '../errors'
+import { ensureMetaArea } from '../fs/meta-area'
 import { assertInside, assertNotInsideAny } from '../fs/jail'
 import { runSand3dRunner } from '../sand3d/runner'
 import type { ToolRegistry } from './registry'
@@ -34,17 +36,9 @@ function toRelForward(projectRoot: string, abs: string): string {
   return path.relative(projectRoot, abs).split(path.sep).join('/')
 }
 
-/** 确保预览元数据区存在且带 .gdignore（挡 Godot 导入；幂等）。 */
+/** 预览元数据区（gateway 元数据区单点 ensureMetaArea；.gdignore 由其幂等兜底挡 Godot 导入）。 */
 function ensurePreviewArea(projectRoot: string): string {
-  const metaDir = path.join(projectRoot, RESERVED_PROJECT_DIR)
-  const gdignore = path.join(metaDir, '.gdignore')
-  if (!existsSync(gdignore)) {
-    mkdirSync(metaDir, { recursive: true })
-    writeFileSync(gdignore, '', 'utf-8')
-  }
-  const previewDir = path.join(metaDir, 'sand3d')
-  if (!existsSync(previewDir)) mkdirSync(previewDir, { recursive: true })
-  return previewDir
+  return ensureMetaArea(projectRoot, 'sand3d')
 }
 
 /** 工具依赖（显式注入；缺省走真实 runner。测试注入 fake，覆盖 jail/信封/审计行为）。 */
@@ -90,10 +84,19 @@ export function registerSand3dTools(registry: ToolRegistry, deps: Sand3dToolDeps
         previewPath: previewAbs
       })
 
+      // 预览 PNG → image 载荷（形状 SSOT = tools/image.ts）：模型生成后即刻视觉自检。
+      // render/预览失败时 preview 为 null → image 恒 null（路径与 renderer 元数据照常返回）。
+      let image: { data: string; mediaType: 'image/png' } | null = null
+      if (result.preview !== null && existsSync(result.preview.path)) {
+        const buf = await readFile(result.preview.path)
+        image = { data: buf.toString('base64'), mediaType: 'image/png' }
+      }
+
       return {
         programPath: toRelForward(projectRoot, programAbs),
         exports: result.exports.map((e) => ({ format: e.format, path: toRelForward(projectRoot, e.path), bytes: e.bytes })),
         preview: result.preview === null ? null : { path: toRelForward(projectRoot, result.preview.path), renderer: result.preview.renderer },
+        image,
         durationMs: result.durationMs
       }
     }

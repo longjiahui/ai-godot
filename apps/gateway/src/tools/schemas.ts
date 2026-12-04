@@ -21,7 +21,10 @@ export const TOOL_NAMES = [
   'editor_call',
   'editor_docs',
   'sand3d_run',
-  'sand3d_docs'
+  'sand3d_docs',
+  'snapshot_scene',
+  'snapshot_asset',
+  'game_frame'
 ] as const
 
 export type ToolName = (typeof TOOL_NAMES)[number]
@@ -45,6 +48,52 @@ const COMMAND_RE = /^[a-z][a-z0-9_]*$/
 const REL_PATH_RE = /^(?!\/)[^:\\]*$/ // 粗校验：不含反斜杠/盘符/前导斜杠；`..` 段在 jail 层拒
 
 const SAND3D_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/
+
+/** 快照公共参数：分辨率与是否回传图像（图像经 lift 通道进模型上下文；false 仅回路径省 token）。 */
+const SNAPSHOT_MAX_RESOLUTION_FIELD = z
+  .number()
+  .int()
+  .min(256)
+  .max(2048)
+  .optional()
+  .describe('快照 PNG 长边像素上限（默认 768；超长边等比下采样，控制上下文预算）')
+const SNAPSHOT_INCLUDE_IMAGE_FIELD = z
+  .boolean()
+  .optional()
+  .describe('是否把图像回传进模型上下文（默认 true；false 仅返回落盘路径与元数据）')
+
+export const snapshotSceneArgs = z
+  .object({
+    scenePath: z
+      .string()
+      .min(1)
+      .max(240)
+      .regex(/^(?:res:\/\/)?(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:tscn|scn)$/, '必须是项目内相对 .tscn/.scn 路径（可带 res:// 前缀，正斜杠）')
+      .describe('场景路径（项目内相对，如 scenes/level.tscn 或 res://scenes/level.tscn）'),
+    maxResolution: SNAPSHOT_MAX_RESOLUTION_FIELD,
+    includeImage: SNAPSHOT_INCLUDE_IMAGE_FIELD
+  })
+  .strict()
+
+export const snapshotAssetArgs = z
+  .object({
+    assetPath: z
+      .string()
+      .min(1)
+      .max(240)
+      .regex(/^(?:res:\/\/)?(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:glb|gltf|obj|stl)$/, '必须是项目内相对模型路径（.glb/.gltf/.obj/.stl，可带 res:// 前缀，正斜杠）')
+      .describe('模型资产路径（项目内相对，如 assets/3d/robot.glb；须已导入）'),
+    maxResolution: SNAPSHOT_MAX_RESOLUTION_FIELD,
+    includeImage: SNAPSHOT_INCLUDE_IMAGE_FIELD
+  })
+  .strict()
+
+export const gameFrameArgs = z
+  .object({
+    maxResolution: SNAPSHOT_MAX_RESOLUTION_FIELD,
+    includeImage: SNAPSHOT_INCLUDE_IMAGE_FIELD
+  })
+  .strict()
 
 export const sand3dRunArgs = z
   .object({
@@ -158,7 +207,10 @@ export const TOOL_SCHEMAS: Readonly<Record<ToolName, z.ZodType>> = {
   editor_call: editorCallArgs,
   editor_docs: editorDocsArgs,
   sand3d_run: sand3dRunArgs,
-  sand3d_docs: sand3dDocsArgs
+  sand3d_docs: sand3dDocsArgs,
+  snapshot_scene: snapshotSceneArgs,
+  snapshot_asset: snapshotAssetArgs,
+  game_frame: gameFrameArgs
 }
 
 /** 名称 → 描述（MCP tools/list、HTTP /tools 与壳侧 createTool 共用的契约面）。 */
@@ -177,7 +229,13 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<ToolName, string>> = {
   sand3d_run:
     '用 sand3d 写 3D 模型并导出到当前项目（GLB 等），程序源码落盘为 SSOT。program 须为完整 Python 源码：文件内 import sand3d as s3d；定义顶层 def build(): 并 return 根对象（s3d.assembly/group/部件）；单位毫米；先 plan 后 parts，部件/棱面按名引用，禁手算坐标。迭代改模型：外部改文件后传 programPath 重跑（省 token），或整体重传 program。成功返回 programPath/exports[{format,path,bytes}]/preview（PNG，人工与多模态自检用）；GLB 落盘后经 editor_call 触发 filesystem scan/reimport 导入 Godot。程序抛错 → E_SAND3D_PROGRAM_FAILED（含 traceback 尾部，修正后重跑）；环境未就绪 → E_SAND3D_ENV_MISSING（先 pnpm sand3d:setup）。写程序前建议 sand3d_docs 读 api。',
   sand3d_docs:
-    '按需读取 vendored 的 sand3d 官方文档：topic=api 全部动词签名与词汇规则（约 11k tokens，写复杂程序/组装前读）；topic=guidelines 多部件组装八规则（约 5k tokens）；topic=guides 技巧篇目索引（水/火/树/地形/玻璃/有机形态等，缺省 guide 读索引），guide=<篇目名> 读单篇（100-700 tokens）。'
+    '按需读取 vendored 的 sand3d 官方文档：topic=api 全部动词签名与词汇规则（约 11k tokens，写复杂程序/组装前读）；topic=guidelines 多部件组装八规则（约 5k tokens）；topic=guides 技巧篇目索引（水/火/树/地形/玻璃/有机形态等，缺省 guide 读索引），guide=<篇目名> 读单篇（100-700 tokens）。',
+  snapshot_scene:
+    '对项目内场景（.tscn/.scn）出真实渲染快照 PNG（独立 Godot 渲染进程实例化场景，非编辑器截图）。2D 取景：跟随场景内启用的 Camera2D，无相机则按可见内容（Sprite2D/Polygon2D/TileMap/Control）包围盒取全貌；3D 取景：跟随场景内相机，无相机按内容 AABB 自动框取并注入平行光。实例化执行 _ready 与 autoload（与编辑器打开场景同语义）。返回 path/width/height/bytes/durationMs 与 image（base64 PNG，直接进你的视觉上下文，用于自检布局、颜色与构图）。失败码：E_SNAPSHOT_EMPTY（无可渲染内容）、E_SNAPSHOT_FAILED（渲染进程失败）、E_TIMEOUT。',
+  snapshot_asset:
+    '对项目内模型资产（.glb/.gltf/.obj/.stl）出真实渲染快照 PNG（独立 Godot 渲染进程加载资产，AABB 自动取景 + 默认平行光，3/4 视角）。GLB/gltf 加载为场景，obj/stl 加载为网格。返回 path/width/height/bytes/durationMs 与 image（base64 PNG，直接进你的视觉上下文，用于自检模型形状与材质观感）。资产须已导入（sand3d_run 产物先经 editor_call scan_filesystem 刷新导入）；未导入抛 E_SNAPSHOT_NOT_IMPORTED；无可渲染内容抛 E_SNAPSHOT_EMPTY。',
+  game_frame:
+    '当前场景的运行帧自检：编排 run_project(autosave=false) → 轮询 game_capture_ready → take_screenshot(source=game) → stop_project，一次调用拿运行中游戏真实画面（menus/粒子/运行时 UI 等只存在于运行期的内容）。要求当前场景可运行且项目含 godot-ai 游戏侧 autoload（配套项目默认注入）；与壳内实机试玩互不影响（独立短暂运行，任务栏短暂出现属预期）。返回同 snapshot（path/width/height/bytes + image 进视觉上下文）。失败码：E_GAMEFRAME_RUN_FAILED（启动失败，先 editor_start）、E_GAMEFRAME_NOT_READY（capture 就绪超时，查 logs_read source=game）、E_GAMEFRAME_CAPTURE_EMPTY（捕获无图像）。编排闭环内必 stop，失败路径同样收敛。'
 }
 
 export type TestRunArgs = z.infer<typeof testRunArgs>
@@ -185,3 +243,6 @@ export type EditorCallArgs = z.infer<typeof editorCallArgs>
 export type EditorDocsArgs = z.infer<typeof editorDocsArgs>
 export type Sand3dRunArgs = z.infer<typeof sand3dRunArgs>
 export type Sand3dDocsArgs = z.infer<typeof sand3dDocsArgs>
+export type SnapshotSceneArgs = z.infer<typeof snapshotSceneArgs>
+export type SnapshotAssetArgs = z.infer<typeof snapshotAssetArgs>
+export type GameFrameArgs = z.infer<typeof gameFrameArgs>

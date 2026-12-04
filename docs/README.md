@@ -16,6 +16,7 @@
 - [clineSDK.md](specs/clineSDK.md) — 壳内 chat agent 运行时选型（Cline SDK，2026-12-01 定稿）
 - [assistant-ui/vue.md](specs/assistant-ui/vue.md) — chat 面板 UI 层选型（assistant-ui Vue 绑定，2026-12-01 定稿）
 - [sand3d.md](specs/sand3d.md) — sand3d 3D 资产生成模块（gateway 工具面：sand3d_run/sand3d_docs、uv 运行时、监禁与信任模型、vendored docs，2026-12-03 落地）
+- [agent-preview.md](specs/agent-preview.md) — agent 预览能力（snapshot_scene/snapshot_asset/game_frame、viewer 渲染进程、图像通道 lift、game_frame 编排，2026-12-04 落地）
 
 **planAndReports/**
 - [ai-godot-场景预览可行性分析与落地说明.md](planAndReports/ai-godot-场景预览可行性分析与落地说明.md) — 场景预览（运行式收编）可行性 + 落地步骤，待实施（2026-12-02）

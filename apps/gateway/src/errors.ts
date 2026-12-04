@@ -34,6 +34,18 @@ export const ErrorCode = {
   Sand3dProgramFailed: 'E_SAND3D_PROGRAM_FAILED',
   /** sand3d vendored 文档缺失或篇目不存在 */
   Sand3dDocsMissing: 'E_SAND3D_DOCS_MISSING',
+  /** 快照目标未导入（缺 .import/导入缓存；先 editor_call scan_filesystem / reimport） */
+  SnapshotNotImported: 'E_SNAPSHOT_NOT_IMPORTED',
+  /** 快照目标无可渲染内容（空场景 / 无可见节点） */
+  SnapshotEmpty: 'E_SNAPSHOT_EMPTY',
+  /** 快照渲染进程失败（viewer 崩溃 / 无有效 SNAP_RESULT / 存 PNG 失败） */
+  SnapshotFailed: 'E_SNAPSHOT_FAILED',
+  /** game_frame：运行启动失败或提前退出 */
+  GameFrameRunFailed: 'E_GAMEFRAME_RUN_FAILED',
+  /** game_frame：游戏 capture 就绪信号超时（autoload 缺失 / headless spawn / 启动崩溃） */
+  GameFrameNotReady: 'E_GAMEFRAME_NOT_READY',
+  /** game_frame：捕获无有效图像（空图守卫命中） */
+  GameFrameCaptureEmpty: 'E_GAMEFRAME_CAPTURE_EMPTY',
   /** godot-ai vendored 文档缺失或篇目不存在 */
   EditorDocsMissing: 'E_EDITOR_DOCS_MISSING',
   /** 未归类内部错误 */

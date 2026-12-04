@@ -11,6 +11,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Runtime } from './runtime'
 import type { ToolContext } from './tools/registry'
+import { toMcpContentBlocks } from './tools/image'
 
 export function createMcpServer(runtime: Runtime, source: ToolContext['source'], sessionId: string | null): Server {
   const server = new Server({ name: 'anfogame-gateway', version: '0.1.0' }, { capabilities: { tools: {} } })
@@ -22,10 +23,12 @@ export function createMcpServer(runtime: Runtime, source: ToolContext['source'],
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params
     const rec = await runtime.registry.execute(runtime.toolContext(sessionId, source), name, args)
-    // 与 HTTP 面同信封：{c:0,data} | {c:<code>,message}；失败另置 MCP isError
+    // 与 HTTP 面同信封：{c:0,data} | {c:<code>,message}；失败另置 MCP isError。
+    // 图像 lift（SSOT = tools/image.ts）：rec.data 含合法 image 载荷 → 追加 MCP image content
+    // block（模型可见图像输入），文本块内载荷摘除 base64 防双份；不合法按纯文本回退（不静默）。
     const payload = rec.ok ? { c: 0, data: rec.data } : { c: rec.errorCode ?? 'E_INTERNAL', message: rec.errorMessage ?? 'unknown' }
     return {
-      content: [{ type: 'text', text: JSON.stringify(payload) }],
+      content: toMcpContentBlocks(JSON.stringify(payload), rec.ok ? rec.data : null),
       isError: !rec.ok
     }
   })
