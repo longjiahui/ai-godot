@@ -125,6 +125,8 @@ export interface AuditInput {
   errorCode: string | null
   errorMessage: string | null
   durationMs: number
+  /** 本次调用未带凭证（仅 /mcp 免鉴权模式为 true）——事后可分辨免凭证调用 */
+  unauthenticated: boolean
 }
 
 export function recordCall(db: GatewayDb, input: AuditInput): ToolCallRow {

@@ -19,10 +19,10 @@
 - [agent-preview.md](specs/agent-preview.md) — agent 预览能力（snapshot_scene/snapshot_asset/game_frame、viewer 渲染进程、图像通道 lift、game_frame 编排，2026-12-04 落地）
 
 **planAndReports/**
-- [ai-godot-场景预览可行性分析与落地说明.md](planAndReports/ai-godot-场景预览可行性分析与落地说明.md) — 场景预览（运行式收编）可行性 + 落地步骤，待实施（2026-12-02）
 - [原型交接-项目选择窗与消息样式-2026-12-02.md](planAndReports/原型交接-项目选择窗与消息样式-2026-12-02.md) — 原型改动清单 + 待补后台功能 + 查漏补缺
 
-**archived/** — 暂空。
+**archived/**
+- [ai-godot-场景预览可行性分析与落地说明.md](archived/ai-godot-场景预览可行性分析与落地说明.md) — 场景预览（运行式收编）可行性 + 落地说明（2026-12-02 分析；2026-12-06 入口形态调整后全项落地，长期结论已并入 [DESIGN.md §10](specs/DESIGN.md)）
 
 ## 相关但不在本目录
 

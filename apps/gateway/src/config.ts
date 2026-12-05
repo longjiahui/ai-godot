@@ -25,6 +25,14 @@ export interface GatewayConfig {
   godotAiWsPort: number
   /** HTTP 面凭证；null = HTTP 面整体 fail-closed（/godot-ai/status 与 /health 除外） */
   httpToken: string | null
+  /**
+   * MCP 协议面（/mcp）鉴权模式：
+   * - required = 必须带 Bearer（无凭证/错凭证 401）
+   * - optional = 未带凭证放行（带头仍校验，错凭证仍 401）
+   * 缺省 = optional（默认免鉴权；仅 /mcp 面，其余 HTTP 面恒 fail-closed）。
+   * 壳侧同名 env 注入解析后的值（project.json 显式值 > env > 内置默认），见 apps/shell/src/main/mcp-auth.ts。
+   */
+  mcpAuth: 'required' | 'optional'
   /** 日志等级 */
   logLevel: 'debug' | 'info' | 'warn' | 'error'
   /** sand3d uv 环境目录（含 pyproject.toml/.venv/runner.py；setup 产物） */
@@ -84,6 +92,7 @@ export function loadConfig(srcDir: string = import.meta.dir, envSource: NodeJS.P
     godotAiHttpPort: intEnv2(envSource, 'ANFOGAME_GODOTAI_HTTP_PORT', 8000),
     godotAiWsPort: intEnv2(envSource, 'ANFOGAME_GODOTAI_WS_PORT', 9500),
     httpToken: envSource['ANFOGAME_GATEWAY_TOKEN']?.trim() || null,
+    mcpAuth: mcpAuthMode(envSource),
     logLevel,
     sand3dEnvDir: envSource['ANFOGAME_SAND3D_ENV_DIR']?.trim() || path.join(repoRoot, 'apps', 'gateway', 'sand3d'),
     sand3dTimeoutMs: intEnvRange(envSource, 'ANFOGAME_SAND3D_TIMEOUT_MS', 120_000, 1_000, 3_600_000),
@@ -94,6 +103,17 @@ export function loadConfig(srcDir: string = import.meta.dir, envSource: NodeJS.P
 
 function intEnv2(envSource: NodeJS.ProcessEnv, name: string, fallback: number): number {
   return intEnvRange(envSource, name, fallback, 1, 65535)
+}
+
+/**
+ * MCP 面鉴权模式 env（SSOT = 本文件；壳侧同名 env 注入的是「解析后的最终值」）：
+ * 未设 = optional（默认免鉴权）；非法值启动即抛（fail-fast，不静默回落）。
+ */
+function mcpAuthMode(envSource: NodeJS.ProcessEnv): 'required' | 'optional' {
+  const raw = envSource['ANFOGAME_GATEWAY_MCP_AUTH']?.trim()
+  if (raw === undefined || raw === '') return 'optional'
+  if (raw === 'required' || raw === 'optional') return raw
+  throw new GatewayError(ErrorCode.BadRequest, `ANFOGAME_GATEWAY_MCP_AUTH 非法: ${raw}（须为 required|optional）`)
 }
 
 /** 范围受限整数 env（端口 / 超时等共用）：fail-fast，非法值启动即抛。 */

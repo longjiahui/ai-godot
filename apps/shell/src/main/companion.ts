@@ -16,7 +16,7 @@ import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { ServiceError } from './errors'
 import { logger } from './logger'
-import { IPC, companionAddresses, type CompanionRuntimeInfo, type CompanionStatus, type FsChangedEvent, type LaunchMode } from '../shared/ipc'
+import { IPC, companionAddresses, type CompanionRuntimeInfo, type CompanionStatus, type FsChangedEvent, type LaunchMode, type McpAuthMode } from '../shared/ipc'
 import { createWindow } from './window'
 import { GatewayManager } from './gateway/manager'
 import { ChatService } from './chat/chat-service'
@@ -60,6 +60,8 @@ export interface CompanionSession {
   /** 本实例分配的端口对（companionAddresses 投影源） */
   httpPort: number
   wsPort: number
+  /** 本实例的 MCP 面鉴权模式（spawn 期定档；运行中恒为该值——改设置下次启动生效） */
+  mcpAuth: McpAuthMode
   gateway: GatewayManager
   /** 本窗 chat（会话/事件流按窗隔离；agent 工具作用域 = 本窗项目配套） */
   chat: ChatService
@@ -88,6 +90,8 @@ export interface LaunchInput {
   projectName: string
   /** window = 确保配套 + 确保 workspace 窗；silent = 只确保配套（静默启动） */
   mode: LaunchMode
+  /** MCP 面鉴权模式（spawn 期定档：解析点 = main/mcp-auth.ts；改设置下次启动生效） */
+  mcpAuth: McpAuthMode
 }
 
 export interface CompanionDeps {
@@ -119,7 +123,8 @@ export class CompanionRegistry {
         windowOpen: s.windowOpen,
         detachOnClose: s.detachOnClose,
         addresses: companionAddresses(s.httpPort, s.wsPort),
-        token: info.token
+        token: info.token,
+        mcpAuth: s.mcpAuth
       }
     })
   }
@@ -195,7 +200,8 @@ export class CompanionRegistry {
       httpPort,
       wsPort,
       projectId: input.projectId,
-      projectPath: input.projectPath
+      projectPath: input.projectPath,
+      mcpAuth: input.mcpAuth
     })
     const godotPaths = this.godotPaths
 
@@ -215,6 +221,7 @@ export class CompanionRegistry {
       detachOnClose: input.mode === 'silent',
       httpPort,
       wsPort,
+      mcpAuth: input.mcpAuth,
       gateway,
       status,
       chat: new ChatService(

@@ -24,6 +24,8 @@ export interface ToolContext {
   sessionId: string | null
   /** 来源驾驶者（审计/ session.source 用） */
   source: 'mcp-stdio' | 'mcp-http' | 'http'
+  /** 本次调用未带凭证（仅 /mcp 免鉴权模式可能为 true）→ 审计标注 unauthenticated */
+  unauthenticated: boolean
   /** boot 绑定项目（gateway 单项目实例；全部工具作用于它，session 记账绑定它） */
   activeProject: { id: string; path: string }
 }
@@ -133,7 +135,8 @@ export class ToolRegistry {
         ok: outcome.ok,
         errorCode: outcome.ok ? null : outcome.errorCode,
         errorMessage: outcome.ok ? null : outcome.errorMessage,
-        durationMs: Date.now() - started
+        durationMs: Date.now() - started,
+        unauthenticated: ctx.unauthenticated
       })
       if (ctx.sessionId !== null && outcome.ok) {
         // gateway 单项目绑定：成功的工具调用记账归属 boot 项目（PLAN 机制 5）；

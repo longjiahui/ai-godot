@@ -6,14 +6,22 @@
 
 import { describe, expect, it } from 'vitest'
 import { companionAddresses, isLaunchProjectPayload, type CompanionRuntimeInfo } from '../src/shared/ipc'
-import { infoOf, rowPhase, tokenMask, type LauncherRow } from '../src/renderer/src/launcher/row-model'
+import {
+  infoOf,
+  mcpAuthLabel,
+  mcpAuthStatusText,
+  mcpAuthWarning,
+  rowPhase,
+  tokenMask,
+  type LauncherRow
+} from '../src/renderer/src/launcher/row-model'
 
 function row(overrides: Partial<LauncherRow> = {}): LauncherRow {
   return { path: 'C:/prj/a', meta: null, metaError: null, launching: false, ...overrides }
 }
 
 function meta(id: string): NonNullable<LauncherRow['meta']> {
-  return { id, name: 'x', description: null, path: 'C:/prj/x', createdAt: '' }
+  return { id, name: 'x', description: null, path: 'C:/prj/x', createdAt: '', mcpAuth: 'optional' }
 }
 
 function info(projectId: string, overrides: Partial<CompanionRuntimeInfo> = {}): CompanionRuntimeInfo {
@@ -26,6 +34,7 @@ function info(projectId: string, overrides: Partial<CompanionRuntimeInfo> = {}):
     detachOnClose: true,
     addresses: companionAddresses(8100, 9500),
     token: 'abcdef123456',
+    mcpAuth: 'optional',
     ...overrides
   }
 }
@@ -80,6 +89,23 @@ describe('companionAddresses（地址组唯一生成点）', () => {
       wsUrl: 'ws://127.0.0.1:9555',
       mcpUrl: 'http://127.0.0.1:8123/mcp'
     })
+  })
+})
+
+describe('MCP 鉴权行内投影（配置值 + 当前运行值）', () => {
+  it('文案：required=鉴权 / optional=免鉴权；免鉴权给警示，鉴权无警示', () => {
+    expect(mcpAuthLabel('required')).toBe('鉴权')
+    expect(mcpAuthLabel('optional')).toBe('免鉴权')
+    expect(mcpAuthWarning('optional')).toBe('MCP 服务端未鉴权')
+    expect(mcpAuthWarning('required')).toBeNull()
+  })
+
+  it('状态行：未运行 = 「当前运行：无」；一致 = 直接标当前值；不一致 = 标注下次启动生效', () => {
+    expect(mcpAuthStatusText('optional', null)).toBe('当前运行：无')
+    expect(mcpAuthStatusText('optional', 'optional')).toBe('当前运行：免鉴权')
+    expect(mcpAuthStatusText('required', 'required')).toBe('当前运行：鉴权')
+    expect(mcpAuthStatusText('required', 'optional')).toBe('当前运行：免鉴权（下次启动后生效）')
+    expect(mcpAuthStatusText('optional', 'required')).toBe('当前运行：鉴权（下次启动后生效）')
   })
 })
 

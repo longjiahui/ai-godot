@@ -40,7 +40,7 @@ d('sand3d 真环境 E2E', () => {
     try {
       const db = openDb(path.join(proj, '.anfogame-e2e.db'))
       const cfg = { sand3dEnvDir: repoSand3dDir, sand3dTimeoutMs: 300_000 } as GatewayConfig
-      const ctx: ToolContext = { cfg, db, sessionId: null, source: 'http', activeProject: { id: 'p1', path: proj } }
+      const ctx: ToolContext = { cfg, db, sessionId: null, source: 'http', unauthenticated: false, activeProject: { id: 'p1', path: proj } }
       const reg = new ToolRegistry()
       registerSand3dTools(reg)
 
@@ -77,7 +77,7 @@ d('sand3d 真环境 E2E', () => {
     try {
       const db = openDb(path.join(proj, 'e2e-docs.db'))
       const cfg = { sand3dEnvDir: repoSand3dDir, sand3dTimeoutMs: 1000 } as GatewayConfig
-      const ctx: ToolContext = { cfg, db, sessionId: null, source: 'http', activeProject: { id: 'p1', path: proj } }
+      const ctx: ToolContext = { cfg, db, sessionId: null, source: 'http', unauthenticated: false, activeProject: { id: 'p1', path: proj } }
       const reg = new ToolRegistry()
       registerSand3dTools(reg)
 

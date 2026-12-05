@@ -201,6 +201,20 @@ export function isFsReadPayload(v: unknown): v is { path: string } {
   return typeof p === 'string' && p !== ''
 }
 
+/* ============================== 场景（scene） ============================== */
+
+/**
+ * 场景文件扩展名白名单（场景直跑唯一合法扩展名集合）。
+ * 单点 SSOT：main 侧 normalizeSceneArg 校验 + renderer 侧场景清单过滤共用同一常量（禁手写同构副本）。
+ */
+export const SCENE_EXTENSIONS = ['.tscn', '.scn'] as const
+
+/** 路径是否为场景文件（扩展名白名单，大小写不敏感）。 */
+export function isScenePath(p: string): boolean {
+  const lower = p.toLowerCase()
+  return SCENE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+}
+
 /* ============================== chat（M3） ============================== */
 
 /** 一次 agent run 的终态：正常完成 / 被中止 / 出错。 */
@@ -609,6 +623,14 @@ export function isConnectorIdPayload(v: unknown): v is { id: string } {
 
 /* ============================== 项目（项目即目录：元数据 = <项目>/.anfogame/project.json） ============================== */
 
+/**
+ * MCP 服务端（/mcp）鉴权模式：
+ * - required = 外部客户端必须带 Authorization: Bearer <token>
+ * - optional = 未带凭证即可接入（仅 /mcp 面；tools/audit/sessions/chat-threads 恒 fail-closed）
+ * 解析优先级（壳侧单点 = main/mcp-auth.ts）：project.json 显式值 > env ANFOGAME_GATEWAY_MCP_AUTH > 内置默认（optional）。
+ */
+export type McpAuthMode = 'required' | 'optional'
+
 /** 项目元数据（project.json 磁盘事实源的投影；注册表 = manager 页 localStorage 路径列表 + 发现）。 */
 export interface ProjectMeta {
   /** 项目 id（登记/创建时生成 randomUUID 并写盘） */
@@ -619,6 +641,8 @@ export interface ProjectMeta {
   /** 项目目录绝对路径（恒不可改——项目身份锚点） */
   path: string
   createdAt: string
+  /** MCP 面鉴权模式（解析后的生效配置：project.json 显式值 > env > 内置默认） */
+  mcpAuth: McpAuthMode
 }
 
 /** 三模式创建载荷（判别 union；与 manager 页对话框同构）。 */
@@ -670,6 +694,8 @@ export interface CompanionRuntimeInfo extends CompanionStatus {
   addresses: CompanionAddresses
   /** gateway HTTP 面凭证（掩码展示 + 复制完整值；仅本壳与子进程共享、仅监听 loopback）；null = sidecar 尚未 spawn（启动极早期） */
   token: string | null
+  /** 运行中实例的 MCP 面鉴权模式（spawn 期注入；与项目当前配置可能不同——改设置下次启动生效） */
+  mcpAuth: McpAuthMode
 }
 
 /** 接口地址组生成（唯一生成点；main listInfo 投影消费，renderer 只展示不重组）。 */
@@ -742,15 +768,25 @@ export function isProjectCreatePayload(v: unknown): v is ProjectCreatePayload {
   return false
 }
 
-/** 载荷守卫：项目元数据更新 {path, name?, description?}（至少一项可变字段）。 */
-export function isProjectUpdatePayload(v: unknown): v is { path: string; name?: string; description?: string | null } {
+/** project:update 载荷：{path, name?, description?, mcpAuth?}（至少一项可变字段；PATCH 语义，缺省 ≠ 重置）。 */
+export interface ProjectUpdatePayload {
+  path: string
+  name?: string
+  description?: string | null
+  /** MCP 面鉴权模式（显式落 project.json；覆盖 env 默认） */
+  mcpAuth?: McpAuthMode
+}
+
+/** 载荷守卫：项目元数据更新 {path, name?, description?, mcpAuth?}（至少一项可变字段）。 */
+export function isProjectUpdatePayload(v: unknown): v is ProjectUpdatePayload {
   if (typeof v !== 'object' || v === null) return false
   const r = v as Record<string, unknown>
   if (typeof r['path'] !== 'string' || r['path'] === '') return false
   const nameOk = r['name'] === undefined || (typeof r['name'] === 'string' && r['name'] !== '')
   const descOk = r['description'] === undefined || r['description'] === null || typeof r['description'] === 'string'
-  const hasAny = r['name'] !== undefined || r['description'] !== undefined
-  return nameOk && descOk && hasAny
+  const authOk = r['mcpAuth'] === undefined || r['mcpAuth'] === 'required' || r['mcpAuth'] === 'optional'
+  const hasAny = r['name'] !== undefined || r['description'] !== undefined || r['mcpAuth'] !== undefined
+  return nameOk && descOk && authOk && hasAny
 }
 
 /** 载荷守卫：路径引用 {path}。 */

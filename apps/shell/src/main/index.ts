@@ -15,8 +15,11 @@ import {
   registerExistingProject,
   updateProjectMeta,
   createRegistryContext,
+  type ProjectMeta as RegistryProjectMeta,
+  type ProjectCreateOutcome as RegistryProjectCreateOutcome,
   type RegistryContext
 } from './projects/registry'
+import { resolveMcpAuth } from './mcp-auth'
 import {
   IPC,
   err,
@@ -36,12 +39,25 @@ import {
   isProjectUpdatePayload,
   isThreadCreatePayload,
   isThreadRefPayload,
-  type ProjectCreateOutcome
+  type ProjectCreateOutcome,
+  type ProjectMeta as ProjectMetaDto
 } from '../shared/ipc'
 
 let registryCtx: RegistryContext | null = null
 let companion: CompanionRegistry | null = null
 
+/**
+ * 磁盘记录 → IPC DTO（补上解析后的 mcpAuth：project.json 显式值 > env > 内置默认，
+ * 解析单点 = main/mcp-auth.ts；磁盘记录本身只存显式值，undefined = 未显式设置）。
+ */
+function projectMetaDto(meta: RegistryProjectMeta): ProjectMetaDto {
+  return { ...meta, mcpAuth: resolveMcpAuth(meta.mcpAuth ?? null) }
+}
+
+/** 创建/登记结果 → IPC DTO（同样补解析后的 mcpAuth）。 */
+function projectCreateDto(outcome: RegistryProjectCreateOutcome): ProjectCreateOutcome {
+  return { ...outcome, project: projectMetaDto(outcome.project) }
+}
 /**
  * IPC invoke 统一包装：业务错误（ServiceError）映射为响应信封，
  * 非业务错误原样 rethrow 交运行时序列化回 renderer（fail-fast，不吞栈）。
@@ -111,7 +127,8 @@ app.whenReady().then(() => {
 
   handle(IPC.projectReadMeta, (payload: unknown) => {
     if (!isPathRefPayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:read-meta 载荷形状非法')
-    return readProjectMeta(payload.path)
+    const meta = readProjectMeta(payload.path)
+    return meta === null ? null : projectMetaDto(meta)
   })
   handle(IPC.projectCreate, (payload: unknown): Promise<ProjectCreateOutcome> => {
     if (!isProjectCreatePayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:create 载荷形状非法')
@@ -122,20 +139,21 @@ app.whenReady().then(() => {
           description: payload.description ?? null,
           dir: payload.dir,
           injectPlugin: payload.injectPlugin
-        })
+        }).then(projectCreateDto)
       : createProjectFromTemplate(registryCtx, {
           name: payload.name,
           description: payload.description ?? null,
           targetPath: payload.dir,
           template: payload.mode === 'template' ? payload.template : 'empty'
-        })
+        }).then(projectCreateDto)
   })
   handle(IPC.projectUpdate, (payload: unknown) => {
     if (!isProjectUpdatePayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:update 载荷形状非法')
-    const patch: { name?: string; description?: string | null } = {}
+    const patch: { name?: string; description?: string | null; mcpAuth?: ProjectMetaDto['mcpAuth'] } = {}
     if (payload.name !== undefined) patch.name = payload.name
     if (payload.description !== undefined) patch.description = payload.description
-    return updateProjectMeta(payload.path, patch)
+    if (payload.mcpAuth !== undefined) patch.mcpAuth = payload.mcpAuth
+    return projectMetaDto(updateProjectMeta(payload.path, patch))
   })
   handle(IPC.projectPrecheck, (payload: unknown) => {
     if (!isPathRefPayload(payload)) throw new ServiceError('E_PROJECT_BAD_PAYLOAD', 'project:precheck 载荷形状非法')
@@ -150,8 +168,10 @@ app.whenReady().then(() => {
     if (companion === null) throw new ServiceError('E_INTERNAL', 'companion 未初始化')
     const meta = readProjectMeta(payload.path)
     if (meta === null) throw new ServiceError('E_PROJECT_INVALID', `项目未登记（缺 .anfogame/project.json）: ${payload.path}`)
-    await companion.launch({ projectId: meta.id, projectPath: meta.path, projectName: meta.name, mode: payload.mode })
-    return meta
+    // 鉴权模式在 spawn 期定档（改设置下次启动生效）：解析点 = main/mcp-auth.ts
+    const mcpAuth = resolveMcpAuth(meta.mcpAuth ?? null)
+    await companion.launch({ projectId: meta.id, projectPath: meta.path, projectName: meta.name, mode: payload.mode, mcpAuth })
+    return projectMetaDto(meta)
   })
   handle(IPC.appStopProject, (payload: unknown) => {
     if (!isPathRefPayload(payload)) throw new ServiceError('E_APP_BAD_PAYLOAD', 'app:stop-project 载荷形状非法')

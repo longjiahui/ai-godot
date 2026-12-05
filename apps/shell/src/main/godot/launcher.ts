@@ -6,7 +6,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { ErrorCode } from '../../shared/ipc'
+import { ErrorCode, SCENE_EXTENSIONS } from '../../shared/ipc'
 import { ServiceError } from '../errors'
 import { logger } from '../logger'
 
@@ -61,13 +61,10 @@ export interface GodotLaunchOptions {
   scenePath?: string
 }
 
-/** 场景扩展名白名单（场景预览只直跑场景文件）。 */
-const SCENE_EXTENSIONS = ['.tscn', '.scn'] as const
-
 /**
  * 场景启动参数规范化（安全边界单点）：路径监禁在项目内，任一规则失败抛 E_GODOT_BAD_SCENE。
  * 规则：`\` 归一 `/`；剥 `res://` 前缀；非空且非绝对路径（`/` 或盘符开头）；分段无空/`.`/`..`；
- * 扩展名在白名单内（大小写不敏感）。返回规范化 POSIX 相对路径。
+ * 扩展名在白名单内（大小写不敏感，白名单 SSOT = shared/ipc.ts SCENE_EXTENSIONS）。返回规范化 POSIX 相对路径。
  */
 export function normalizeSceneArg(scenePath: string): string {
   let p = scenePath.replaceAll('\\', '/')

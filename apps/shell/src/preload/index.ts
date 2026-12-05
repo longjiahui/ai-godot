@@ -24,6 +24,7 @@ import {
   type FsReadResult,
   type CompanionRuntimeInfo,
   type LaunchMode,
+  type McpAuthMode,
   type McpConfigLayer,
   type McpConfigPayload,
   type McpServerEntryDto,
@@ -45,8 +46,8 @@ const api = {
   /** 三模式创建项目（template/empty/register 判别载荷；创建链可达数分钟） */
   projectCreate: (payload: ProjectCreatePayload): Promise<Envelope<ProjectCreateOutcome>> =>
     ipcRenderer.invoke(IPC.projectCreate, payload),
-  /** 更新项目元数据（name/description；description null = 清空） */
-  projectUpdate: (payload: { path: string; name?: string; description?: string | null }): Promise<Envelope<ProjectMeta>> =>
+  /** 更新项目元数据（name/description/mcpAuth；description null = 清空） */
+  projectUpdate: (payload: { path: string; name?: string; description?: string | null; mcpAuth?: McpAuthMode }): Promise<Envelope<ProjectMeta>> =>
     ipcRenderer.invoke(IPC.projectUpdate, payload),
   /** 登记预检（只读探测 project.godot / 插件 / 配套补丁） */
   projectPrecheck: (dir: string): Promise<Envelope<ProjectPrecheck>> => ipcRenderer.invoke(IPC.projectPrecheck, { dir }),

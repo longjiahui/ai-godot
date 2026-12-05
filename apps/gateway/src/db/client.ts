@@ -2,6 +2,8 @@
  * SQLite（bun:sqlite）+ Drizzle 启动与 DDL 引导。
  * 迁移策略：M1 单次建表（CREATE TABLE IF NOT EXISTS），无版本化迁移——
  * 尚无既有部署，破坏性变更直接改 DDL（AGENTS 式 1.0 前语义）。
+ * 例外（免鉴权审计标注）：tool_calls.unauthenticated 为后加列，既有 per-project gateway.db
+ * 不会自动长出 → 启动时幂等补列（见 ensureUnauthenticatedColumn）。
  */
 
 import { Database } from 'bun:sqlite'
@@ -28,6 +30,7 @@ CREATE TABLE IF NOT EXISTS tool_calls (
   error_code TEXT,
   error_message TEXT,
   duration_ms INTEGER NOT NULL,
+  unauthenticated INTEGER NOT NULL DEFAULT 0,
   ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_ts ON tool_calls (ts);
@@ -54,11 +57,27 @@ export interface GatewayDb {
   close(): void
 }
 
+/**
+ * 幂等补列：既有 per-project gateway.db 早于本列（CREATE TABLE IF NOT EXISTS 不会改既有表）。
+ * SQLite ADD COLUMN 幂等靠捕获「duplicate column」；其余错误 fail-fast（不静默留半截 schema）。
+ */
+function ensureUnauthenticatedColumn(raw: Database): void {
+  try {
+    raw.exec('ALTER TABLE tool_calls ADD COLUMN unauthenticated INTEGER NOT NULL DEFAULT 0')
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    if (!message.includes('duplicate column name')) {
+      throw new Error(`tool_calls 迁移失败（补 unauthenticated 列）: ${message}`)
+    }
+  }
+}
+
 export function openDb(dbPath: string): GatewayDb {
   mkdirSync(path.dirname(dbPath), { recursive: true })
   const raw = new Database(dbPath)
   raw.exec('PRAGMA journal_mode = WAL;')
   raw.exec('PRAGMA foreign_keys = ON;')
   raw.exec(DDL)
+  ensureUnauthenticatedColumn(raw)
   return { raw, orm: drizzle(raw), close: () => raw.close() }
 }

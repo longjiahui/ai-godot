@@ -31,12 +31,13 @@
 
 - **传输**：`http://127.0.0.1:<port>`（port = 插件发现端口 `ANFOGAME_GODOTAI_HTTP_PORT`，默认 8000，与 vendored 插件 EditorSetting 一致——单实例硬约束）。
 - **鉴权 fail-closed**：除 `GET /health` 外全部需要 `Authorization: Bearer <ANFOGAME_GATEWAY_TOKEN>`；未配置或不匹配 → 401。`/godot-ai/status` 用独立 capability bearer（插件专用，不在壳协议内）。
+- **唯一例外 = MCP 协议面 `/mcp`**：鉴权模式由 `ANFOGAME_GATEWAY_MCP_AUTH`（`required|optional`，**缺省 optional = 免鉴权**）决定——`optional` 时**未带 Authorization 头**的请求放行（带了头一律校验，错凭证/畸形头仍 401），此类工具调用审计记 `unauthenticated=true`；`required` 时与工具面同口径 fail-closed。其余 HTTP 面（tools/audit/sessions/chat-threads）恒 fail-closed。
 - **信封**（全端点 200）：`{ c: 0, data }` | `{ c: <错误码>, data: null, message }`。业务错误 HTTP 200 + 信封；非业务错误 500 + E_INTERNAL；message 仅展示，排障尾迹由 GatewayError.details 并入 message。
 - **错误码全集**：spec `EnvelopeError.c` 枚举（E_BAD_REQUEST / E_AUTH_REQUIRED / E_CHAT_THREAD_NOT_FOUND / E_PROJECT_INVALID / E_PATH_ESCAPED / E_PORT_OCCUPIED / E_GODOT_MISSING / E_GODOT_SPAWN_FAILED / E_EDITOR_DOWN / E_TEST_FAILED / E_TIMEOUT / E_GODOT_AI / E_SAND3D_ENV_MISSING / E_SAND3D_PROGRAM_FAILED / E_SAND3D_DOCS_MISSING / E_EDITOR_DOCS_MISSING / E_INTERNAL）。
 - **端点**：
   - `GET /health`（免鉴权，sidecar 就绪判定）
   - `GET /tools` · `POST /tools/{name}`（聚合面唯一入口；`x-anfogame-session` 头 = 记账归属；工具名枚举锁 TOOL_NAMES（`test_run / editor_start / editor_stop / editor_status / editor_call / editor_docs / sand3d_run / sand3d_docs`——gateway 是项目配套，boot env 绑定单项目，全部工具作用于它，无 projectId 入参）；入参真实校验 = registry zod）
-  - `POST /mcp`（MCP streamable-HTTP 端点，**stateless**：每请求独立 server+transport、无 session 表，`enableJsonResponse` 单 JSON 响应；GET/DELETE 恒 405。工具面与 stdio/HTTP 三面同源 = `src/mcp-server.ts` 工厂（同一 registry + 信封投影），记账 source=`mcp-http`、sessionId 无归属。外部客户端接入 = URL `http://127.0.0.1:<port>/mcp` + 头 `Authorization: Bearer <token>`；launcher 运行信息块展示该 URL 与掩码 token）
+  - `POST /mcp`（MCP streamable-HTTP 端点，**stateless**：每请求独立 server+transport、无 session 表，`enableJsonResponse` 单 JSON 响应；GET/DELETE 恒 405。工具面与 stdio/HTTP 三面同源 = `src/mcp-server.ts` 工厂（同一 registry + 信封投影），记账 source=`mcp-http`、sessionId 无归属。外部客户端接入 = URL `http://127.0.0.1:<port>/mcp` + 头 `Authorization: Bearer <token>`；launcher 运行信息块展示该 URL 与掩码 token。**鉴权模式可配**：`ANFOGAME_GATEWAY_MCP_AUTH=optional`（缺省）时外部客户端可不带任何头直接接入，带头仍校验；免凭证调用在审计 `ToolCallRow.unauthenticated` 标 true）
   - `POST/GET /chat-threads`（create 载荷 `{title?}`，projectId 由 gateway stamp = boot 项目；list 默认过滤已归档）、`GET /chat-threads/{id}`、`PUT /chat-threads/{id}/snapshot`、`PATCH /chat-threads/{id}`（{title?, archived?} 至少一项；archived=true 软删）、`DELETE /chat-threads/{id}`（thread 1:1 gateway session；删 thread 留 session 行）
   - `GET /audit`、`GET /sessions`（只读）
 - **多实例语义**：多项目并行 = 每 workspace 一个 gateway 实例（端口对由壳分配并注入 env；DB = `<项目>/.anfogame/gateway.db`；编辑器端口经插件注入补丁的 `GODOT_AI_HTTP_PORT/WS_PORT` env 与实例对齐；capability record 文件名按端口区分）。外部 MCP 接入同用该实例的 env 组合。

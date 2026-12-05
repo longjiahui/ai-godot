@@ -4,7 +4,9 @@
  * 项目配套语义：**每个 workspace 实例 spawn 自己的 gateway**（端口由壳按实例分配，
  * DB 指向 <项目>/.anfogame/gateway.db，boot env 绑定项目）——「复用已有实例」分支随
  * 多项目并行移除（端口隔离后不存在共享实例）。凭证：透传 ANFOGAME_GATEWAY_TOKEN 优先，
- * 未配置时生成随机 token（仅本壳与子进程共享）。壳退出只终止自己 spawn 的子进程（R6 显式 PID）。
+ * 未配置时生成随机 token（仅本壳与子进程共享）。MCP 面鉴权模式按实例注入
+ * （ANFOGAME_GATEWAY_MCP_AUTH = 解析后的最终值，覆盖同名用户 env）。
+ * 壳退出只终止自己 spawn 的子进程（R6 显式 PID）。
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -14,6 +16,8 @@ import path from 'node:path'
 import { ServiceError } from '../errors'
 import { logger } from '../logger'
 import { GatewayClient } from './client'
+import { MCP_AUTH_ENV } from '../mcp-auth'
+import type { McpAuthMode } from '../../shared/ipc'
 
 const HEALTH_POLL_MS = 300
 const SIDECAR_READY_TIMEOUT_MS = 20_000
@@ -31,6 +35,8 @@ export interface GatewayProjectOptions {
   /** boot 绑定项目（gateway 单项目实例） */
   projectId: string
   projectPath: string
+  /** MCP 面鉴权模式（解析后的最终值；注入 sidecar env —— spawn 期定档，改设置下次启动生效） */
+  mcpAuth: McpAuthMode
 }
 
 /** 健康探测：/health 200 即存活（无鉴权端点，专为探活设计）。 */
@@ -167,6 +173,8 @@ export class GatewayManager {
       env: {
         ...process.env,
         ANFOGAME_GATEWAY_TOKEN: token,
+        // 解析后的最终鉴权模式（覆盖同名的用户 env：项目级设置优先，见 main/mcp-auth.ts）
+        [MCP_AUTH_ENV]: this.opts.mcpAuth,
         ANFOGAME_GATEWAY_DB: this.opts.dbPath,
         ANFOGAME_GODOTAI_HTTP_PORT: String(this.opts.httpPort),
         ANFOGAME_GODOTAI_WS_PORT: String(this.opts.wsPort),

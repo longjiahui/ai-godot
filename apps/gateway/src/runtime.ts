@@ -31,7 +31,7 @@ export interface Runtime {
   activeProject: ActiveProject
   beginSession(source: ToolContext['source'], agent: string | null): string
   endSession(sessionId: string): void
-  toolContext(sessionId: string | null, source: ToolContext['source']): ToolContext
+  toolContext(sessionId: string | null, source: ToolContext['source'], unauthenticated?: boolean): ToolContext
   close(): void
 }
 
@@ -51,11 +51,12 @@ export function buildRuntime(cfgOverride?: Partial<GatewayConfig>): Runtime {
     activeProject,
     beginSession: (source, agent) => beginSession(db, source, agent).id,
     endSession: (sessionId) => endSession(db, sessionId),
-    toolContext: (sessionId, source) => ({
+    toolContext: (sessionId, source, unauthenticated = false) => ({
       cfg,
       db,
       sessionId,
       source,
+      unauthenticated,
       activeProject
     }),
     close: () => {

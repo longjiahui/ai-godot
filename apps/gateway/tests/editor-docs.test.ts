@@ -44,7 +44,7 @@ function makeCtx(docsRoot: string): { ctx: ToolContext; db: GatewayDb } {
   // 局部 cfg 注入（同 sand3d.test.ts 风格）：editor_docs 只消费 vendorDocsDir
   const cfg = { vendorDocsDir: docsRoot } as GatewayConfig
   return {
-    ctx: { cfg, db, sessionId: null, source: 'http' as const, activeProject: { id: 'p1', path: dir } },
+    ctx: { cfg, db, sessionId: null, source: 'http' as const, unauthenticated: false, activeProject: { id: 'p1', path: dir } },
     db
   }
 }

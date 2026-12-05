@@ -34,7 +34,7 @@ function freshProject(): string {
 function makeCtx(projectPath: string, envDir: string): { ctx: ToolContext; db: GatewayDb } {
   const db = openDb(path.join(dir, `t${Math.random().toString(36).slice(2)}.db`))
   const cfg = { sand3dEnvDir: envDir, sand3dTimeoutMs: 1000 } as GatewayConfig
-  return { ctx: { cfg, db, sessionId: null, source: 'http' as const, activeProject: { id: 'p1', path: projectPath } }, db }
+  return { ctx: { cfg, db, sessionId: null, source: 'http' as const, unauthenticated: false, activeProject: { id: 'p1', path: projectPath } }, db }
 }
 
 function makeRegistry(deps?: Sand3dToolDeps): ToolRegistry {

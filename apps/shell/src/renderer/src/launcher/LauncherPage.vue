@@ -24,17 +24,27 @@ import {
 import { dialogs } from 'virtual:dialogs'
 import { Scroll } from '@/components/anfo'
 import { isShellError } from '@/lib/shell'
-import { infoOf, rowErrorText, rowPhase, tokenMask, useLauncher, type LauncherRow } from '@/composables/useLauncher'
-import type { CompanionRuntimeInfo } from '../../../shared/ipc'
+import {
+  infoOf,
+  mcpAuthStatusText,
+  mcpAuthWarning,
+  rowErrorText,
+  rowPhase,
+  tokenMask,
+  useLauncher,
+  type LauncherRow
+} from '@/composables/useLauncher'
+import type { CompanionRuntimeInfo, McpAuthMode } from '../../../shared/ipc'
 import type { ProjectDialogResult } from '@/dialogs/EditOrCreateProjectDialog.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
-const { rows, listError, booting, reload, refreshInfos, addDiscovered, addPathToList, removeFromList, launch, stop, openWindow } =
+const { rows, listError, booting, reload, refreshInfos, addDiscovered, addPathToList, removeFromList, setMcpAuth, launch, stop, openWindow } =
   useLauncher()
 
 const busy = ref(false)
@@ -68,6 +78,29 @@ function badgeOf(info: CompanionRuntimeInfo): { label: string; class: string } {
   if (info.gateway === 'error' || info.editor === 'error') return { label: '异常', class: 'bg-destructive/15 text-destructive' }
   if (info.gateway !== 'ready' || info.editor !== 'ready') return { label: '启动中', class: 'bg-muted text-muted-foreground' }
   return { label: '已启动', class: 'bg-primary/15 text-primary' }
+}
+
+/* ----------------------------- MCP 鉴权（行内开关：配置值 + 当前运行值） ----------------------------- */
+
+/** 运行中实例的实际鉴权模式（未运行 = null）。 */
+function runningMcpAuthOf(row: LauncherRow): McpAuthMode | null {
+  return infoOf(row)?.mcpAuth ?? null
+}
+
+/** 免鉴权警示小字（配置值口径；null = 鉴权开启，无警示）。 */
+function warningOf(row: LauncherRow): string | null {
+  return row.meta === null ? null : mcpAuthWarning(row.meta.mcpAuth)
+}
+
+/** 切换行内 MCP 鉴权开关：落 project.json；鉴权模式是 spawn 期参数，运行中实例不变（下次启动生效）。 */
+async function toggleMcpAuth(row: LauncherRow, authRequired: boolean): Promise<void> {
+  if (row.meta === null) return
+  actionError.value = null
+  try {
+    await setMcpAuth(row.path, authRequired ? 'required' : 'optional')
+  } catch (e) {
+    actionError.value = isShellError(e) ? `${e.code}: ${e.message}` : String(e)
+  }
 }
 
 /* ----------------------------- 复制（地址/token 一键复制；1.2s 反馈） ----------------------------- */
@@ -283,6 +316,10 @@ onBeforeUnmount(() => {
                 {{ badgeOf(infoOf(row)!).label }}
               </Badge>
             </div>
+            <!-- 免鉴权警示（配置值口径；运行中的实际值见下方状态行与运行信息块） -->
+            <p v-if="warningOf(row) !== null" class="mt-px text-[10px] leading-4 text-amber-600">
+              {{ warningOf(row) }}
+            </p>
             <p
               v-if="row.meta?.description !== null && row.meta?.description !== undefined && row.meta.description !== ''"
               class="mt-px truncate text-[11px] leading-4 text-muted-foreground"
@@ -290,6 +327,20 @@ onBeforeUnmount(() => {
               {{ row.meta.description }}
             </p>
             <p class="path-tail mt-px truncate text-[10px] leading-4 text-muted-foreground/80">{{ row.path }}</p>
+            <!-- MCP 鉴权开关：配置值（落 project.json）+ 当前运行中的实际值（不一致 = 下次启动生效） -->
+            <div v-if="row.meta !== null" class="mt-1 flex items-center gap-2" data-testid="launcher-mcp-auth">
+              <span class="flex-none text-[10px] leading-4 text-muted-foreground">MCP 鉴权</span>
+              <Switch
+                size="sm"
+                :model-value="row.meta.mcpAuth === 'required'"
+                :disabled="busy"
+                :aria-label="row.meta.mcpAuth === 'required' ? 'MCP 鉴权已开启' : 'MCP 鉴权已关闭'"
+                @update:model-value="(v: boolean) => toggleMcpAuth(row, v)"
+              />
+              <span class="truncate text-[10px] leading-4 text-muted-foreground">
+                {{ mcpAuthStatusText(row.meta.mcpAuth, runningMcpAuthOf(row)) }}
+              </span>
+            </div>
             <p v-if="rowErrorText(row) !== null" class="mt-1 text-[10px] leading-4 text-destructive">
               {{ rowErrorText(row) }}（可「移除出列表」后重新添加）
             </p>
@@ -326,8 +377,14 @@ onBeforeUnmount(() => {
                   <Copy v-else class="size-3" />
                 </button>
               </div>
-              <!-- token 行：掩码展示 + 复制完整值 -->
-              <div class="flex items-center gap-1.5">
+              <!-- token 行：掩码展示 + 复制完整值；运行中实例免鉴权时整行替换为状态说明
+                   （token 仍生成——工具面/审计/会话面照旧要用，只是此处没有复制入口） -->
+              <div v-if="runningMcpAuthOf(row) === 'optional'" class="flex items-center gap-1.5">
+                <span class="size-1.5 flex-none rounded-full bg-amber-500" aria-hidden="true" />
+                <span class="flex-none text-[10px] uppercase tracking-wide text-muted-foreground">auth</span>
+                <span class="truncate text-amber-600">未启用鉴权</span>
+              </div>
+              <div v-else class="flex items-center gap-1.5">
                 <span class="size-1.5 flex-none rounded-full bg-border" aria-hidden="true" />
                 <span class="flex-none text-[10px] uppercase tracking-wide text-muted-foreground">token</span>
                 <span class="truncate text-foreground/90">{{ tokenMask(infoOf(row)!.token) ?? '生成中…' }}</span>

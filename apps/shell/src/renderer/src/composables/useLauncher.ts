@@ -7,7 +7,7 @@
  */
 
 import { ref } from 'vue'
-import type { CompanionRuntimeInfo, LaunchMode, ProjectMeta } from '../../../shared/ipc'
+import type { CompanionRuntimeInfo, LaunchMode, McpAuthMode, ProjectMeta } from '../../../shared/ipc'
 import {
   infoOf as infoOfPure,
   rowPhase as rowPhasePure,
@@ -17,7 +17,7 @@ import {
 import { callShell, isShellError, type ShellError } from '@/lib/shell'
 
 /** 行投影纯函数面（SSOT = @/launcher/row-model，零 DOM 模块；此处只绑定模块单例 infos）。 */
-export { tokenMask } from '@/launcher/row-model'
+export { tokenMask, mcpAuthLabel, mcpAuthStatusText, mcpAuthWarning } from '@/launcher/row-model'
 export type { LauncherRow, RowPhase } from '@/launcher/row-model'
 
 const PATHS_KEY = 'anfogame.project-paths'
@@ -114,6 +114,16 @@ async function updateMeta(path: string, patch: { name?: string; description?: st
   await reload()
 }
 
+/**
+ * 设置项目的 MCP 面鉴权模式（落 project.json；仅 /mcp 面受影响）。
+ * 生效于下次启动：鉴权模式是 spawn 期参数，运行中的实例不变（行内状态行据此标注「下次启动后生效」）。
+ */
+async function setMcpAuth(path: string, mcpAuth: McpAuthMode): Promise<void> {
+  const updated = await callShell(window.shell.projectUpdate({ path, mcpAuth }))
+  const row = rows.value.find((r) => r.path === path)
+  if (row !== undefined) row.meta = updated
+}
+
 /** 启动项目配套（main 单点）：mode=window 确保配套+窗（重复 = 聚焦/挂窗升级）；mode=silent 只确保配套。 */
 async function launch(path: string, mode: LaunchMode): Promise<void> {
   const row = rows.value.find((r) => r.path === path)
@@ -153,6 +163,7 @@ export function useLauncher() {
     addPathToList,
     removeFromList,
     updateMeta,
+    setMcpAuth,
     launch,
     stop,
     openWindow

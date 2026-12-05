@@ -3,6 +3,11 @@
 > 产出日期：2026-12-02。基于 main@2885320 代码现状重勘（同日早些时候的 manager/workspace 重构已纳入）。
 > 本文是给实现 agent 的完整交接文档：结论有实证、设计有接线图、落地有步骤与验收。
 > 探索过程中的 PoC 代码已按要求全部撤除（分支/worktree 已删），本文 + 仓库现状是实现所需的全部输入。
+>
+> **落地变更（2026-12-06）**：机制层（`embed {scenePath}` + `fs:tree` + fs watch）按本文落地且仍然为真；
+> **入口形态已改**：文件管理器面板（`FileManager.vue`）整体废止并物理删除，右列回到 `GamePreview.vue`
+> ——实机预览头部加「场景选择器」（Select，列出项目内全部场景文件），**Play = 跑当前选中场景**（未选 = 整项目）。
+> §4.4 / §4.5 / §5-6 / 附录 A 已按该形态改写（可行性实证与风险结论未变）。
 
 ---
 
@@ -14,7 +19,7 @@
 | 静态快照 · headless | ❌ 物理不可行 | `--headless --write-movie` 崩溃：dummy renderer `texture_2d_get` null（印证 PLAN「headless 无渲染是物理事实」） |
 | 静态快照 · 窗口式离屏出帧 | ⚠️ 可行，暂不做 | `--write-movie` + `--position -32000,0` 可产出真实渲染帧（~237KB/帧 @1600×960），但每张 2~3s 离屏进程开销且需帧文件回传管线；留作后续增强 |
 
-**推荐落地方案一句话**：`shell:embed` 载荷增加可选 `scenePath`，main 用与现有 embed 完全相同的窗口绑定链路直跑指定场景并收编；新增 `fs:tree` IPC 让 workspace 内的 FileManager 显示本窗项目真实文件树；FileManager.vue 挂回右列（GamePreview 保留在盘，两列交换）。
+**推荐落地方案一句话**：`shell:embed` 载荷增加可选 `scenePath`，main 用与现有 embed 完全相同的窗口绑定链路直跑指定场景并收编；新增 `fs:tree` IPC 让 workspace 内拿到本窗项目真实文件树；**（2026-12-06 实际形态）** 入口 = `GamePreview.vue` 头部场景选择器（fs:tree 派生清单），不再有文件管理器面板。
 
 ---
 
@@ -23,7 +28,7 @@
 - **需求**：在壳内预览 Godot 场景（`.tscn`）。
 - **已拍板（2026-12-02）**：
   1. 预览形态 = **运行式收编预览**（点选场景 → Godot 实跑该场景并 `--wid` 收编进壳内预览区，可交互；不追求「不跑游戏逻辑」的静态快照）。
-  2. 入口 = **挂回 FileManager**（左文件树选 `.tscn`，右预览区内嵌实跑画面），而非在 GamePreview 上加下拉。
+  2. 入口 = ~~**挂回 FileManager**（左文件树选 `.tscn`，右预览区内嵌实跑画面）~~ → **（2026-12-06 改）场景选择器**：右列 `GamePreview.vue` 头部 Select 列出项目内全部场景文件，Play = 跑选中场景；文件管理器面板废止（fs 机制留盘备用）。
 - **边界**：本会话只产出本文档，不落任何代码；实现 agent 按第 5 节步骤落地。
 
 ## 2. 现状接线地图（main@2885320，实现前请以此为准）
@@ -140,24 +145,22 @@ fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
 
 `window.shell` 类型经 `ShellApi = typeof api` 自动同步，renderer 无需额外声明。
 
-### 4.4 renderer：FileManager 挂回 + 场景预览状态机
+### 4.4 renderer：场景选择器（实际落地形态，2026-12-06）
 
-- **`App.vue`**：右列 `<GamePreview />` ↔ `<FileManager />` 交换（GamePreview.vue 保留在盘不删，换回即恢复）。FileManager 需要 projectId 时沿用 App.vue 现有取法（URL `?projectId=`）；若 fs:tree/embed 都按窗口绑定解析，FileManager 甚至无需知道 projectId。
-- **`composables/useFileManager.ts` 重写**（删除 mock builder——死代码物理删除）：
-  - `export type FileNode = FsNode`（从 `shared/ipc.ts` 别名）；
-  - `loadProjectTree(): Promise<FileNode[]>` = `callShell(window.shell.fsTree())`；
-  - 保留 `countFiles`。
-- **`FileManager.vue`**（布局沿用现有 mock 版骨架 + GamePreview 的状态机语言）：
-  - 左列 = 真实文件树（装载失败用 `ShellError` 的 `code: message` 结构化展示，不吞）；`FileTreeItem.vue` 无需改动（吃 `FileNode` 即 `FsNode`）；
-  - 右列 = 预览区：选中 `.tscn`/`(.scn)` → Play 入口按钮；点击 → `window.shell.embed({ scenePath: file.path })`；
-  - **phase 状态机照抄 GamePreview**（idle/launching/embedded/floating/error；`onShellEvent` 的 `godot-exit` 回 idle；`onBeforeUnmount` 且播放中自动 `release()` 防孤儿窗口）；`useStageFollow(el, report => window.shell.setStageRect(report))` 挂在播放态的 stage div 上；
-  - **播放态布局**：隐藏左树列，400px 全宽让给 stage（收编窗口需要尽量大的矩形），Stop 后树列恢复；
-  - 非 `.tscn/.scn` 文件 → 「该类型文件预览即将集成」占位（不做文本/图片预览，超出本次范围）。
-- **UI 规范**：沿用仓库约定（4px 网格、chrome 层 `px-3`、Lyra 令牌、无角色标签、空态无容器；Play 主色实心 / Stop destructive 描边，与 GamePreview 同语言）。
+- **`App.vue`**：右列 `<GamePreview />`（面板 id `preview`）；文件管理器面板整体废止并物理删除（`FileManager.vue` / `file-manager/FileTreeItem.vue` / `composables/useFileManager.ts`）。左列会话侧栏与舞台（agent chat）不变。
+- **`composables/useProjectScenes.ts`（新）**：场景清单数据面 = `callShell(window.shell.fsTree())` → 遍历树 → `isScenePath` 过滤（白名单 SSOT = `shared/ipc.ts` `SCENE_EXTENSIONS`）→ 按路径排序；返回 `ProjectScene { path, name }`。
+- **`GamePreview.vue`（改造）**：
+  - 头部 = 场景选择器（shadcn `ui/select`）+ 清单刷新按钮 + Play/Stop 互斥 toggle；「整项目」为哨兵项（SelectItem 禁空串）；
+  - **Play 语义 = 跑当前选中场景**（选中 → `window.shell.embed({ scenePath })`；未选 → `window.shell.embed()` 跑整项目）；选中场景被删除 → 自动回落整项目；
+  - 场景清单随 `fs:events` 实时刷新；watch 失效时用刷新按钮手动兜底（main 侧 watch 创建失败仅 warn 降级）；
+  - **phase 状态机**（idle/launching/embedded/floating/error；`onShellEvent` 的 `godot-exit` **按 pid 匹配**回 idle；`onBeforeUnmount` 且播放中自动 `release()` 防孤儿窗口）；`useStageFollow(el, report => window.shell.setStageRect(report))` 挂在播放态的 stage div 上；
+  - **播放态布局**：整列让给收编 stage（收编窗口需要尽量大的矩形），Stop 后恢复；
+  - 场景清单装载失败 → `code: message` 结构化展示不吞。
+- **UI 规范**：沿用仓库约定（4px 网格、chrome 层 `px-3`、Lyra 令牌、无角色标签、空态无容器；Play 主色实心 / Stop destructive 描边）。
 
-### 4.5 与 GamePreview 的互斥语义（需要产品决策，给推荐）
+### 4.5 与 GamePreview 的互斥语义（已收敛为单组件）
 
-同一 workspace 窗的 GamePreview 与 FileManager 场景预览**共用同一 embedder（机制上天然互斥：embed 幂等，重入先停旧实例）**，因此不会出现双 Godot 实例。推荐最小实现：不做跨组件状态联动（各组件各自维护 phase），靠机制幂等兜底；一处 Play 会让另一处的既有收编被顶掉，其 `godot-exit` 事件会把旧组件拉回 idle——语义自洽。若后续要更精细的「全局播放态徽标」，再把播放态上移到 `useWorkspace`/companion 会话层，本次不做。
+同一 workspace 窗的实机预览**只有 GamePreview 一个收编入口**（整项目与指定场景两个入口共用同一组件的 phase 状态机与同一 embedder），机制上天然互斥——embed 幂等，重入先停旧实例，因此不会出现双 Godot 实例。最小实现：不做跨组件状态联动，靠机制幂等兜底；若后续要更精细的「全局播放态徽标」，再把播放态上移到 `useWorkspace`/companion 会话层，本次不做。
 
 ## 5. 落地步骤（按序执行，每步含验收）
 
@@ -166,7 +169,7 @@ fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
 3. **fs:tree 服务 + 单测**：按 §4.2-d 规格。验收：`pnpm -C apps/shell test` 全绿（新增夹具测试；vitest include 是 `tests/**/*.test.ts`）。
 4. **main 接线**：embed handler 场景分支 + `handleWithSender(IPC.fsTree, …)`。验收：typecheck 绿。
 5. **preload 透传**：embed 载荷 + fsTree。验收：typecheck 绿（node/web 两个 tsconfig 都过）。
-6. **renderer**：useFileManager 重写（真实装载）→ FileManager.vue 状态机与布局 → App.vue 挂回交换。验收：`pnpm -C apps/shell typecheck`（vue-tsc）全绿。
+6. **renderer**：~~useFileManager 重写（真实装载）→ FileManager.vue 状态机与布局 → App.vue 挂回交换~~ → **（2026-12-06 改）** `useProjectScenes.ts` 场景清单 + `GamePreview.vue` 场景选择器与 Play 语义 + App.vue 右列回归 GamePreview（文件管理器面板物理删除）。验收：`pnpm -C apps/shell typecheck`（vue-tsc）全绿。
 7. **活体验证**（§6）。
 8. **文档同步**：`docs/specs/DESIGN.md` 增「场景预览」机制小节（机制/取舍/互斥语义），随代码同一提交（Conventional Commits，如 `feat(shell): 场景预览——fs:tree 文件树 + embed scenePath 直跑指定场景收编预览`）。**不 push、不合 main，交用户审。**
 
@@ -175,8 +178,8 @@ fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
 - **静态**：`pnpm -C apps/shell typecheck && pnpm -C apps/shell test`（一条命令覆盖 node/web 两套 tsconfig + vitest）。
 - **活体验证（真实 UI 流，不需要任何 DB/端口 hack——项目注册表已是文件系统）**：
   1. `pnpm -C apps/shell dev` 起壳（launcher 页）；用「三模式创建」造一个 minimal-2d 模板项目（或登记现有项目）→ 打开 workspace 窗；
-  2. 手动验收：右列文件树出现真实条目（scenes/main.tscn 等）→ 点 `main.tscn` → Play → 出现「启动中」→ Godot 画面收编进预览区（黑底 stage 被真实画面替代，无 floating 降级文案）→ Stop 回落树列恢复；再验 GamePreview Play 与场景预览互斥顶替语义；
-  3. 自动化（可选，推荐）：`ANFOGAME_CDP_PORT=<随机空闲端口>` 开 CDP，Node 原生 WebSocket 连 `/json/list` 页面 target，`Runtime.evaluate` 轮询 DOM 断言（挂载 → 树含 `main.tscn` → `scene-play` 按钮出现 → 点击后播放态文本 + 无 floating 文案 → Stop 后 `scene-stop` 按钮卸载）。仓库既有 `scripts/smoke-lib.mjs` 可复用（`createCdp/waitFor/killTree/pickCdpPort`）。
+  2. 手动验收：右列头部场景选择器展开可见真实场景（scenes/main.tscn 等）→ 选 `scenes/main.tscn` → Play → 出现「启动中」→ Godot 画面收编进预览区（黑底 stage 被真实画面替代，无 floating 降级文案）→ Stop 回落 idle；再验「整项目」项 → Play 的整项目语义；
+  3. 自动化（可选，推荐）：`ANFOGAME_CDP_PORT=<随机空闲端口>` 开 CDP，Node 原生 WebSocket 连 `/json/list` 页面 target，`Runtime.evaluate` 轮询 DOM 断言（挂载 → 展开选择器见 `scenes/main.tscn` 选项 → 选中后触发器回显 → 点击 Play 后播放态文本 + 无 floating 文案 → Stop 后 `preview-play` 回归）。仓库既有 `scripts/smoke-lib.mjs` 可复用（`createCdp/waitFor/killTree/pickCdpPort`）；reka Select 触发器靠 **pointerdown** 打开（click 不开）、选项靠虚拟 click 选中——见 `scripts/scene-preview-smoke.mjs` 现有写法。
 - **已知坑（实测教训，直接绕开）**：
   - CDP `Page.captureScreenshot` **拍不到收编的 Godot 画面**（原生子窗口不在 Chromium 合成器里）；OS 级截窗（SetForegroundWindow + CopyFromScreen）会**抢占用户前台并拍到其上无关窗口**——验收以 DOM 断言 + main 日志（`godot launched/embedded/stop/exited`）为准，不要做抢前台截屏；
   - 若确需 PowerShell 截窗脚本：PS 5.1 对非终止性错误照旧 exit 0（须 `$ErrorActionPreference='Stop'` + 显式 `exit 0` + 驱动侧校验产物存在）；BOM-less `.ps1` 内中文注释按 ANSI 误读可吞换行破坏解析（脚本保持纯 ASCII）；`param()` 块漏写则变量全 null；node spawn 下 `pwsh` 可能 ENOENT，用 `powershell.exe`；
@@ -188,8 +191,8 @@ fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
 - **收编实例全局语义**：同窗互斥由 embed 幂等保证（§4.5）；跨窗各自独立（每窗一套 embedder）。
 - **`.godot/` 缓存写入**：直跑会在项目目录写编辑器缓存（与实机试玩/编辑器同行为），fs:tree 跳过它即可，无需处理。
 - **路径监禁**：scenePath 经 `normalizeSceneArg` 锁死在项目内；fs:tree 只读根目录子树，不越界。
-- **大项目**：fs:tree 有预算/深度双上限，超限截断有 warn 痕迹；文件树仅服务预览入口，不做全量文件管理器语义。
-- **非 `.tscn/.scn` 预览**（脚本/图片/音频）超出本次范围，UI 略占位即可。
+- **大项目**：fs:tree 有预算/深度双上限，超限截断有 warn 痕迹；**（2026-12-06）**树仅派生场景清单（不做全量文件管理器语义），超限时场景清单可能不全——超限 warn 只在 main 日志可见。
+- **非 `.tscn/.scn` 预览**（脚本/图片/音频）超出本次范围：**（2026-12-06）文件预览 UI 已整体移除**（`fs:read` 机制留盘备用，见 specs/DESIGN.md §10.2），workspace 不再有文件预览面。
 
 ## 8. 后续可选增强（本次不做）
 
@@ -200,15 +203,17 @@ fsTree: (): Promise<Envelope<FsNode[]>> => ipcRenderer.invoke(IPC.fsTree),
 
 | 文件 | 改动 |
 |---|---|
-| `apps/shell/src/shared/ipc.ts` | +`fsTree` 通道、+`EmbedPayload{scenePath?}`、+`FsNode`、+`E_GODOT_BAD_SCENE`、守卫更新 |
-| `apps/shell/src/main/godot/launcher.ts` | +`normalizeSceneArg`、+`GodotLaunchOptions.scenePath` 位置参数注入 |
+| `apps/shell/src/shared/ipc.ts` | +`fsTree` 通道、+`EmbedPayload{scenePath?}`、+`FsNode`、+`E_GODOT_BAD_SCENE`、守卫更新；**（2026-12-06）**+`SCENE_EXTENSIONS` / `isScenePath`（场景扩展名单一 SSOT，main 校验与 renderer 清单过滤共用） |
+| `apps/shell/src/main/godot/launcher.ts` | +`normalizeSceneArg`、+`GodotLaunchOptions.scenePath` 位置参数注入；**（2026-12-06）**扩展名白名单改引 shared `SCENE_EXTENSIONS`（去本地副本） |
 | `apps/shell/src/main/win32/embed.ts` | `PlayTarget` +`project-scene` 臂（控制器本体零改动） |
 | `apps/shell/src/main/fs/tree.ts`（新） | 受控遍历服务 |
 | `apps/shell/src/main/companion/*`（session 构造处） | project-scene target 组装（路径解析沿用 session 单点） |
 | `apps/shell/src/main/index.ts` | embed handler 场景分支 + `handleWithSender(IPC.fsTree, …)` |
 | `apps/shell/src/preload/index.ts` | embed 透传可选载荷 + `fsTree()` |
-| `apps/shell/src/renderer/src/composables/useFileManager.ts` | 重写：FileNode=FsNode 别名 + `loadProjectTree()`（删 mock） |
-| `apps/shell/src/renderer/src/components/FileManager.vue` | 重写：真实树 + 场景预览状态机 + 播放态布局 |
-| `apps/shell/src/renderer/src/App.vue` | 右列 GamePreview ↔ FileManager 交换 |
+| ~~`apps/shell/src/renderer/src/composables/useFileManager.ts`~~ | **（2026-12-06）已废止并物理删除**（文件树消费面收敛为场景清单） |
+| ~~`apps/shell/src/renderer/src/components/FileManager.vue`~~ | **（2026-12-06）已废止并物理删除** |
+| `apps/shell/src/renderer/src/composables/useProjectScenes.ts`（新，2026-12-06） | 场景清单数据面：fs:tree 遍历 + `isScenePath` 过滤 + 排序 |
+| `apps/shell/src/renderer/src/components/GamePreview.vue` | **（2026-12-06）**场景选择器 + Play 跑选中场景 + 清单刷新（fs:events） |
+| `apps/shell/src/renderer/src/App.vue` | 右列 GamePreview（**2026-12-06**：文件管理器面板删除后回归，面板 id = `preview`） |
 | `apps/shell/tests/tree.test.ts`（新） | fs:tree 单测 |
-| `docs/specs/DESIGN.md` | 场景预览机制小节（随代码同提交） |
+| `docs/specs/DESIGN.md` | 场景预览机制小节（随代码同提交；**2026-12-06** 同步入口形态与消费面收缩） |

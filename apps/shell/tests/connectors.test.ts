@@ -283,7 +283,8 @@ describe('ChatService connector 门面', () => {
       httpPort: 0,
       wsPort: 0,
       projectId: 't',
-      projectPath: dir
+      projectPath: dir,
+      mcpAuth: 'optional'
     })
     return new ChatService({ gateway, projectPath: dir, apiKeyCipher: createPlainCipher(), homeDir }, () => {})
   }

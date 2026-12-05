@@ -32,6 +32,8 @@ export const toolCalls = sqliteTable('tool_calls', {
   errorCode: text('error_code'),
   errorMessage: text('error_message'),
   durationMs: integer('duration_ms').notNull(),
+  /** 本次调用未带凭证（/mcp 免鉴权模式）——事后可分辨免凭证调用 */
+  unauthenticated: integer('unauthenticated', { mode: 'boolean' }).notNull().default(false),
   ts: text('ts').notNull()
 })
 

@@ -122,7 +122,9 @@ export interface paths {
         /**
          * MCP streamable-HTTP 端点（JSON-RPC 2.0；stateless：每请求独立实例，无 session 表；工具面与 stdio/HTTP 同源）
          * @description 传输层 = MCP streamable-HTTP（enableJsonResponse：POST 恒单 JSON 响应，无 SSE 监听流）。
-         *     鉴权与工具面同一 Bearer token（fail-closed）。工具调用记账 source=mcp-http、sessionId 无归属。
+         *     鉴权模式 = env ANFOGAME_GATEWAY_MCP_AUTH（required|optional，缺省 optional = 免鉴权）：
+         *     optional 时未带 Authorization 头的请求放行（带头仍校验，错凭证 401），此类调用审计记 unauthenticated=true；
+         *     required 时与工具面同口径 fail-closed。工具调用记账 source=mcp-http、sessionId 无归属。
          *     GET/DELETE 返回 405（stateless 不提供 SSE 流与 session 删除）。
          */
         post: operations["mcpStreamableHttp"];
@@ -293,6 +295,8 @@ export interface components {
             error_code?: string | null;
             error_message?: string | null;
             duration_ms: number;
+            /** @description 本次调用未带凭证（/mcp 免鉴权模式为 true） */
+            unauthenticated: boolean;
             ts: string;
         };
         SessionRow: {

@@ -2,6 +2,9 @@
  * HTTP 聚合面（唯一工具入口 + MCP streamable-HTTP 面 + chat 会话面 + 只读审计 + godot-ai 发现端点）。
  * 鉴权 fail-closed（承前代 F2）：未配置 ANFOGAME_GATEWAY_TOKEN 时除 /health 与
  * /godot-ai/status 外全部 401 E_AUTH_REQUIRED——无凭证即拒绝，不做降级。
+ * 例外（唯一一处放开）：MCP 协议面 /mcp 的鉴权模式由 cfg.mcpAuth 决定（env ANFOGAME_GATEWAY_MCP_AUTH，
+ * 缺省 optional = 免鉴权）：未带 Authorization 头的请求放行，带头仍校验（错凭证仍 401）；
+ * 该模式下其工具调用审计记 unauthenticated=1。其余 HTTP 面（tools/audit/sessions/chat-threads）恒 fail-closed。
  * /godot-ai/status 用 godot-ai capability bearer（独立密钥，插件生命周期探活用）。
  *
  * 信封约定与壳一致：业务错误 = HTTP 200 + {c:<错误码>, data:null, message}。
@@ -99,6 +102,25 @@ export function buildApp(runtime: Runtime): Hono {
     await next()
   }
 
+  /**
+   * MCP 面鉴权（与工具面分立）：cfg.mcpAuth=optional 时「未带 Authorization 头」放行（免凭证接入）；
+   * 一旦带了头（含无法解析的畸形头）一律校验，错凭证仍 401。required 时恒 fail-closed。
+   */
+  const mcpTokenGuard = async (c: Parameters<Parameters<Hono['use']>[1]>[0], next: () => Promise<void>): Promise<Response | void> => {
+    if (c.req.raw.headers.get('authorization') === null) {
+      if (cfg.mcpAuth === 'optional') {
+        await next()
+        return
+      }
+      return c.json(err(ErrorCode.AuthRequired, 'gateway token required（fail-closed：未配置或凭证不匹配）'), 401)
+    }
+    const token = bearer(c.req.raw)
+    if (cfg.httpToken === null || token === null || !constantTimeEquals(token, cfg.httpToken)) {
+      return c.json(err(ErrorCode.AuthRequired, 'gateway token required（fail-closed：未配置或凭证不匹配）'), 401)
+    }
+    await next()
+  }
+
   // 健康检查：无需鉴权（存活 + 看护态；不含敏感信息）
   app.get('/health', (c) => c.json(ok({ alive: true, supervisor: supervisor.status() })))
 
@@ -118,15 +140,17 @@ export function buildApp(runtime: Runtime): Hono {
   app.use('/sessions', gatewayTokenGuard)
   app.use('/chat-threads', gatewayTokenGuard)
   app.use('/chat-threads/*', gatewayTokenGuard)
-  app.use('/mcp', gatewayTokenGuard)
+  app.use('/mcp', mcpTokenGuard)
 
   /* ----------------------- MCP streamable-HTTP 面（外部客户端直连，工具面同源） ----------------------- */
 
   // stateless 模式：每请求独立 server + transport（sessionIdGenerator undefined → 无 session 表），
   // enableJsonResponse 强制单 JSON 响应（无 SSE 流，finally 即终结安全）；凭证 = 工具面同一 token（fail-closed）。
+  // 免鉴权模式（cfg.mcpAuth=optional）：未带 Authorization 头的请求放行，其工具调用审计记 unauthenticated=1。
   app.post('/mcp', async (c) => {
+    const unauthenticated = cfg.mcpAuth === 'optional' && c.req.raw.headers.get('authorization') === null
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
-    const server = createMcpServer(runtime, 'mcp-http', null)
+    const server = createMcpServer(runtime, 'mcp-http', null, unauthenticated)
     try {
       await server.connect(transport)
       return await transport.handleRequest(c.req.raw)

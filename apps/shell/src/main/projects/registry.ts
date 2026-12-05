@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { ServiceError } from '../errors'
 import { logger } from '../logger'
+import type { McpAuthMode } from '../../shared/ipc'
 import { runGodot, GODOT_RUN_TIMEOUT_IMPORT_MS, GODOT_RUN_TIMEOUT_SMOKE_MS } from '../godot-run'
 import { resolveGodotPaths } from '../godot/launcher'
 
@@ -30,6 +31,11 @@ export interface ProjectMeta {
   /** 项目目录绝对路径（恒不可改——项目身份锚点） */
   path: string
   createdAt: string
+  /**
+   * MCP 面鉴权模式（显式落盘值；undefined = 未显式设置 → 走 env/内置默认，见 main/mcp-auth.ts）。
+   * 仅 /mcp 面受影响；其余 HTTP 面恒 fail-closed。
+   */
+  mcpAuth?: McpAuthMode
 }
 
 export interface ProjectCreatedResult {
@@ -95,12 +101,17 @@ export function readProjectMeta(dir: string): ProjectMeta | null {
     throw new ServiceError('E_PROJECT_INVALID', `project.json 缺 id/name/path: ${file}`)
   }
   const description = rec['description']
+  const mcpAuth = rec['mcpAuth']
+  if (mcpAuth !== undefined && mcpAuth !== 'required' && mcpAuth !== 'optional') {
+    throw new ServiceError('E_PROJECT_INVALID', `project.json 的 mcpAuth 非法: ${String(mcpAuth)}（须为 required|optional）: ${file}`)
+  }
   return {
     id: rec['id'],
     name: rec['name'],
     description: typeof description === 'string' ? description : null,
     path: rec['path'],
-    createdAt: typeof rec['createdAt'] === 'string' ? rec['createdAt'] : ''
+    createdAt: typeof rec['createdAt'] === 'string' ? rec['createdAt'] : '',
+    ...(mcpAuth === undefined ? {} : { mcpAuth })
   }
 }
 
@@ -109,15 +120,16 @@ function writeProjectMeta(meta: ProjectMeta): void {
   writeFileSync(metaFileOf(meta.path), JSON.stringify(meta, null, 2) + '\n', 'utf-8')
 }
 
-/** 更新元数据（name/description；description null = 清空；path 恒不可改）。 */
+/** 更新元数据（name/description/mcpAuth；description null = 清空；path 恒不可改）。 */
 export function updateProjectMeta(
   dir: string,
-  patch: { name?: string; description?: string | null }
+  patch: { name?: string; description?: string | null; mcpAuth?: McpAuthMode }
 ): ProjectMeta {
   const meta = readProjectMeta(dir)
   if (meta === null) throw new ServiceError('E_PROJECT_INVALID', `项目未登记（缺 .anfogame/project.json）: ${dir}`)
   if (patch.name !== undefined) meta.name = patch.name
   if (patch.description !== undefined) meta.description = patch.description
+  if (patch.mcpAuth !== undefined) meta.mcpAuth = patch.mcpAuth
   writeProjectMeta(meta)
   logger.info('project meta updated', { path: dir })
   return meta

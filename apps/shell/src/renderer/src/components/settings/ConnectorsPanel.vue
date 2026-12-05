@@ -20,7 +20,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { ConnectorSaveInput, ConnectorTestResult, ConnectorView } from '../../../../shared/ipc'
 
@@ -315,7 +315,8 @@ onMounted(() => {
           <Label>厂商</Label>
           <Select :model-value="editing.providerId" :disabled="submitting" @update:model-value="onProviderChange">
             <SelectTrigger class="w-44">
-              <span>{{ activeProvider?.label ?? editing.providerId }}</span>
+              <!-- 必用 SelectValue：注册 valueElement（item-aligned 定位参照）；placeholder 兜底目录外厂商 id 回显 -->
+              <SelectValue :placeholder="editing.providerId" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem v-for="p in providers" :key="p.id" :value="p.id">{{ p.label }}</SelectItem>

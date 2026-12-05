@@ -27,10 +27,22 @@ describe('session / 审计', () => {
   it('session 记账与按项目过滤', async () => {
     const db = freshDb()
     const s = beginSession(db, 'mcp-stdio', null)
-    recordCall(db, { sessionId: s.id, tool: 'test_run', argsJson: '{}', resultJson: '{"ok":1}', ok: true, errorCode: null, errorMessage: null, durationMs: 5 })
-    recordCall(db, { sessionId: s.id, tool: 'editor_start', argsJson: '{}', resultJson: null, ok: false, errorCode: 'E_EDITOR_DOWN', errorMessage: 'x', durationMs: 7 })
+    recordCall(db, { sessionId: s.id, tool: 'test_run', argsJson: '{}', resultJson: '{"ok":1}', ok: true, errorCode: null, errorMessage: null, durationMs: 5, unauthenticated: false })
+    recordCall(db, { sessionId: s.id, tool: 'editor_start', argsJson: '{}', resultJson: null, ok: false, errorCode: 'E_EDITOR_DOWN', errorMessage: 'x', durationMs: 7, unauthenticated: false })
     const rows = queryCalls(db, { sessionId: s.id, limit: 10 })
     expect(rows).toHaveLength(2)
+    db.close()
+  })
+
+  it('审计标注：免凭证调用（unauthenticated=true）落库可查，带凭证调用为 false', async () => {
+    const db = freshDb()
+    recordCall(db, { sessionId: null, tool: 'editor_status', argsJson: '{}', resultJson: null, ok: true, errorCode: null, errorMessage: null, durationMs: 3, unauthenticated: true })
+    recordCall(db, { sessionId: null, tool: 'test_run', argsJson: '{}', resultJson: null, ok: true, errorCode: null, errorMessage: null, durationMs: 4, unauthenticated: false })
+    const rows = queryCalls(db, { limit: 10 })
+    expect(rows).toHaveLength(2)
+    const byTool = new Map(rows.map((r) => [r.tool, r.unauthenticated]))
+    expect(byTool.get('editor_status')).toBe(true)
+    expect(byTool.get('test_run')).toBe(false)
     db.close()
   })
 })
@@ -58,6 +70,7 @@ describe('ToolRegistry 审计与错误归一', () => {
       db,
       sessionId: null,
       source: 'http' as const,
+      unauthenticated: false,
       activeProject: { id: 'p1', path: 'C:/prj/p1' }
     }
 

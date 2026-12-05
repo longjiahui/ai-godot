@@ -1,13 +1,13 @@
 <script setup lang="ts">
 // workspace 页（projectId 窗口绑定）：三栏可拖拽分栏（reka Splitter）＝ 左列（SessionSidebar）
-// ｜ 舞台（agent chat）｜ 右列（FileManager）；比例经 autoSaveId 持久化到 localStorage。
+// ｜ 舞台（agent chat）｜ 右列（GamePreview 实机预览 + 场景选择）；比例经 autoSaveId 持久化到 localStorage。
 // 项目配套由 main 随窗启动（gateway + editor 常驻）：loading / ready 一律静默（无 UI），
 // 仅失败时在舞台顶部显错误横幅（分量态 + detail）；状态经 app:companion-status 推送。
 // 会话/对话/实机全部绑定本窗项目（不可切换；切换项目 = 回 manager 开别的窗）。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleDot } from 'lucide-vue-next'
 import { AuiProvider } from '@assistant-ui/vue'
-import FileManager from '@/components/FileManager.vue'
+import GamePreview from '@/components/GamePreview.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
 import StageMessages from '@/components/StageMessages.vue'
 import StagePromptInput from '@/components/StagePromptInput.vue'
@@ -101,9 +101,9 @@ onBeforeUnmount(() => {
 
       <ResizableHandle />
 
-      <!-- 右列：文件管理器（真实文件树 + 场景预览/整项目运行双入口；GamePreview 卸载留盘可换回） -->
-      <ResizablePanel id="files" :default-size="30" :min-size="18" :max-size="48">
-        <FileManager />
+      <!-- 右列：实机预览（场景选择器 + Play/Stop 收编；文件树/预览面板已移除） -->
+      <ResizablePanel id="preview" :default-size="30" :min-size="18" :max-size="48">
+        <GamePreview />
       </ResizablePanel>
     </ResizablePanelGroup>
   </div>

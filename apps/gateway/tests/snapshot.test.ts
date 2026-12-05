@@ -37,7 +37,7 @@ function freshProject(): string {
 function makeCtx(projectPath: string): { ctx: ToolContext; db: GatewayDb } {
   const db = openDb(path.join(dir, `t${Math.random().toString(36).slice(2)}.db`))
   const cfg = { activeProjectPath: projectPath } as GatewayConfig
-  return { ctx: { cfg, db, sessionId: null, source: 'http' as const, activeProject: { id: 'p1', path: projectPath } }, db }
+  return { ctx: { cfg, db, sessionId: null, source: 'http' as const, unauthenticated: false, activeProject: { id: 'p1', path: projectPath } }, db }
 }
 
 /** 1×1 PNG（canonical base64）与无效载荷样本。 */

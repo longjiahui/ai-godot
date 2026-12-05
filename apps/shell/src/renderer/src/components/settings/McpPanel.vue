@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { McpConfigLayer, McpServerEntryDto, McpServerView } from '../../../../shared/ipc'
 
@@ -386,7 +386,8 @@ onMounted(() => {
             <Label>类型</Label>
             <Select :model-value="editing.form.type" :disabled="submitting" @update:model-value="onTransportTypeChange">
               <SelectTrigger class="w-44">
-                <span>{{ TYPE_LABELS[editing.form.type] }}</span>
+                <!-- 必用 SelectValue：注册 valueElement（item-aligned 定位参照）；自绘 span 会让下拉落在视口角落 -->
+                <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="stdio">stdio 进程</SelectItem>

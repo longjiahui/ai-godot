@@ -16,6 +16,7 @@ import { useDialogContext, createDialogExpose, type DialogExposed } from '@anfo/
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { Scroll } from '@/components/anfo'
 import ConnectorsPanel from '@/components/settings/ConnectorsPanel.vue'
 import GeneralPanel from '@/components/settings/GeneralPanel.vue'
@@ -32,46 +33,53 @@ function onOpenChange(next: boolean): void {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="onOpenChange">
-    <!-- 高度恒 70vh + p-0：基类 grid 改 flex 列（grid 行高随内容撑、flex-1 失效导致
-         高度塌陷），padding 归零后左栏灰底直贴对话框左缘（无白边），header/内容/
-         footer 各自管内边距 -->
-    <DialogContent class="flex h-[70vh] max-w-3xl flex-col gap-0 overflow-hidden p-0">
-      <DialogHeader class="px-6 pb-4 pt-5">
-        <DialogTitle>设置</DialogTitle>
-      </DialogHeader>
+  <!-- TooltipProvider 必须在对话框**自己的**应用根内：vite-dialogs-plugin 每个对话框
+       都 createApp + mount 到独立 host（页面根级 TooltipProvider 的 provide 不跨 Vue
+       app 边界），漏掉时 reka TooltipRoot 的 setup 会抛「Injection not found」，把挂载
+       到一半的子树（instance.subTree === null）留在树里，后续 patch/unmount 连锁报
+       `Cannot read properties of null (reading 'emitsOptions'/'type')`。 -->
+  <TooltipProvider>
+    <Dialog :open="open" @update:open="onOpenChange">
+      <!-- 高度恒 70vh + p-0：基类 grid 改 flex 列（grid 行高随内容撑、flex-1 失效导致
+           高度塌陷），padding 归零后左栏灰底直贴对话框左缘（无白边），header/内容/
+           footer 各自管内边距 -->
+      <DialogContent class="flex h-[70vh] max-w-3xl flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader class="px-6 pb-4 pt-5">
+          <DialogTitle>设置</DialogTitle>
+        </DialogHeader>
 
-      <Tabs default-value="general" class="flex min-h-0 flex-1">
-        <!-- 左侧竖排 tab 栏：贴左缘通高灰底（水平 flex 默认 stretch 拉满列高），
-             trigger 组顶部对齐（覆盖基类 justify-center），去圆角防贴边露白 -->
-        <TabsList class="flex h-auto w-24 flex-none flex-col items-stretch justify-start gap-0.5 rounded-none bg-muted/50 p-2">
-          <TabsTrigger value="general" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">常规</TabsTrigger>
-          <TabsTrigger value="connectors" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">连接</TabsTrigger>
-          <TabsTrigger value="mcp" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">MCP</TabsTrigger>
-          <TabsTrigger value="skills" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">技能</TabsTrigger>
-        </TabsList>
+        <Tabs default-value="general" class="flex min-h-0 flex-1">
+          <!-- 左侧竖排 tab 栏：贴左缘通高灰底（水平 flex 默认 stretch 拉满列高），
+               trigger 组顶部对齐（覆盖基类 justify-center），去圆角防贴边露白 -->
+          <TabsList class="flex h-auto w-24 flex-none flex-col items-stretch justify-start gap-0.5 rounded-none bg-muted/50 p-2">
+            <TabsTrigger value="general" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">常规</TabsTrigger>
+            <TabsTrigger value="connectors" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">连接</TabsTrigger>
+            <TabsTrigger value="mcp" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">MCP</TabsTrigger>
+            <TabsTrigger value="skills" class="justify-start px-3 py-1.5 data-[state=active]:shadow-none">技能</TabsTrigger>
+          </TabsList>
 
-        <!-- 内容区（面板各自装载；TabsContent 由 reka 惰性挂载并保持已挂载状态，表单草稿跨 tab 保留） -->
-        <Scroll class="min-h-0 min-w-0 flex-1" viewport-class="py-5 pl-6 pr-3">
-          <TabsContent value="general" class="mt-0">
-            <GeneralPanel />
-          </TabsContent>
-          <TabsContent value="connectors" class="mt-0">
-            <ConnectorsPanel />
-          </TabsContent>
-          <TabsContent value="mcp" class="mt-0">
-            <McpPanel />
-          </TabsContent>
-          <!-- 技能面板自管内部滚动（sticky 表头），需吃满 viewport 高度 -->
-          <TabsContent value="skills" class="mt-0 h-full">
-            <SkillsPanel />
-          </TabsContent>
-        </Scroll>
-      </Tabs>
+          <!-- 内容区（面板各自装载；TabsContent 由 reka 惰性挂载并保持已挂载状态，表单草稿跨 tab 保留） -->
+          <Scroll class="min-h-0 min-w-0 flex-1" viewport-class="py-5 pl-6 pr-3">
+            <TabsContent value="general" class="mt-0">
+              <GeneralPanel />
+            </TabsContent>
+            <TabsContent value="connectors" class="mt-0">
+              <ConnectorsPanel />
+            </TabsContent>
+            <TabsContent value="mcp" class="mt-0">
+              <McpPanel />
+            </TabsContent>
+            <!-- 技能面板自管内部滚动（sticky 表头），需吃满 viewport 高度 -->
+            <TabsContent value="skills" class="mt-0 h-full">
+              <SkillsPanel />
+            </TabsContent>
+          </Scroll>
+        </Tabs>
 
-      <DialogFooter class="px-6 pb-5">
-        <Button variant="outline" @click="resolve(true)">关闭</Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+        <DialogFooter class="px-6 pb-5">
+          <Button variant="outline" @click="resolve(true)">关闭</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </TooltipProvider>
 </template>

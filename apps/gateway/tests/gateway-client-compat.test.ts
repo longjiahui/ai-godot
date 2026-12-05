@@ -48,11 +48,12 @@ function buildStack(): { client: GatewayClient; db: ReturnType<typeof openDb>; a
     registry,
     activeProject: { id: 'boot-project', path: 'C:/prj/boot' },
     supervisor: { status: () => ({ running: false }), getEndpoint: () => null } as unknown as EditorSupervisor,
-    toolContext: (sessionId: string | null, source: 'http') => ({
+    toolContext: (sessionId: string | null, source: 'http', unauthenticated = false) => ({
       cfg: runtime.cfg,
       db,
       sessionId,
       source,
+      unauthenticated,
       activeProject: runtime.activeProject
     })
   } as unknown as Runtime

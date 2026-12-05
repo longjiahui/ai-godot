@@ -1,9 +1,9 @@
 /**
  * 场景预览活体冒烟（Node 直跑，零依赖：CDP 驱动真实 Electron + 真实 Godot）。
  * 链路：launcher（清单先清洗 → 预种 → 显式 reload → 行渲染）→ 启动项目（workspace 窗）→
- * fs:tree 真实树渲染 → fs watch 增/删探针实时刷新 → 非法 scenePath 走真实 IPC 快速失败
- * （E_GODOT_BAD_SCENE）→ 场景卡 Play 直跑 scenes/main.tscn 收编进预览区（embedded、无降级文案）→
- * Stop 回树列 → 头部整项目运行（原 GamePreview 入口承接）→ Stop。
+ * fs:tree 派生场景清单（Select 选项：真实场景可见、点开头条目被过滤）→ fs watch 增/删探针实时刷新
+ * → 非法 scenePath 走真实 IPC 快速失败（E_GODOT_BAD_SCENE）→ 选中场景 Play 直跑 scenes/main.tscn
+ * 收编进预览区（embedded、无降级文案）→ Stop → 回落整项目运行 → Stop。
  *
  * 生命周期自治：spawn Electron（stdio inherit——main 日志 godot launched/embedded/exited
  * 与 fs watch created 直接进输出作验收证据）→ taskkill 按 PID 树杀（R6）；
@@ -75,21 +75,78 @@ async function main() {
     ;({ evaluate, waitFor } = await connectPage(CDP_HTTP, `projectId=${fixture.projectId}`))
     report('启动项目（manager → workspace 窗）', true)
 
-    // 2. fs:tree 真实树渲染：真实条目可见、点开头条目被过滤
-    await waitFor('文件树渲染真实条目（main.tscn）', `document.body.innerText.includes('main.tscn')`, 20000)
-    const dotVisible = await evaluate(`document.body.innerText.includes('.anfogame')`)
-    report('fs:tree 真实文件树（点开头条目被过滤）', dotVisible === false)
-    report(
-      'fs:tree 含 second.tscn（多场景可选）',
-      (await evaluate(`document.body.innerText.includes('second.tscn')`)) === true
-    )
+    /* Select 交互助手：reka Select 触发器靠 pointerdown 打开（click 不开），选项靠虚拟 click 选中；
+       选项仅在展开时渲染，故所有断言走 ensureOptions（未展开则先展开再断言） */
+    const ensureOptions = async () => {
+      await waitFor(
+        '场景选项渲染',
+        `(() => {
+          if (document.querySelectorAll('[role="option"]').length > 0) return true
+          const t = document.querySelector('[data-testid="scene-select"]')
+          if (t === null) return false
+          t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerType: 'mouse' }))
+          return false
+        })()`,
+        10000
+      )
+    }
+    const optionTexts = async () =>
+      evaluate(`JSON.stringify([...document.querySelectorAll('[role="option"]')].map((o) => o.textContent.trim()))`)
+    const pickOption = async (needle) =>
+      evaluate(`(() => {
+        const opt = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes(${JSON.stringify(needle)}))
+        if (opt === undefined) return false
+        opt.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+        return true
+      })()`)
 
-    // 3. fs watch：脚本直写文件系统 → main 合并去抖推送 → 树实时增/删
+    // 2. 场景清单（fs:tree 派生）：选项含真实场景、点开头条目被过滤、下拉定位正常
+    await waitFor('场景选择器就位', `document.querySelector('[data-testid="scene-select"]') !== null`, 20000)
+    await ensureOptions()
+    let opts = JSON.parse(await optionTexts())
+    report('fs:tree 场景清单（真实场景可见）', opts.some((t) => t.includes('scenes/main.tscn')), opts.join(' | '))
+    report('fs:tree 场景清单含第二场景（多场景可选）', opts.some((t) => t.includes('scenes/second.tscn')))
+    report('fs:tree 点开头条目被过滤', opts.every((t) => !t.includes('.anfogame')))
+    // item-aligned 定位回归：触发器缺 SelectValue（valueElement 未注册）时下拉会落在视口左下角，表现为「点了没反应」
+    const geom = JSON.parse(
+      await evaluate(`(() => {
+        const t = document.querySelector('[data-testid="scene-select"]').getBoundingClientRect()
+        const lb = document.querySelector('[role="listbox"]').getBoundingClientRect()
+        return JSON.stringify({ dx: Math.round(Math.abs(lb.x - t.x)), dy: Math.round(Math.abs(lb.y - t.y)), w: Math.round(lb.width), h: Math.round(lb.height) })
+      })()`)
+    )
+    report('下拉定位在触发器附近（SelectValue 参照在位）', geom.dx < 320 && geom.dy < 260 && geom.w > 0 && geom.h > 0, JSON.stringify(geom))
+
+    // 3. fs watch：脚本直写文件系统 → main 合并去抖推送 → 清单实时增/删
     writeFileSync(`${fixture.dir}/scenes/probe.tscn`, '[gd_scene format=3]\n', 'utf-8')
-    await waitFor('fs watch：探针文件实时出现', `document.body.innerText.includes('probe.tscn')`, 8000)
+    await waitFor(
+      'fs watch：探针场景实时出现',
+      `(() => {
+        const opts = [...document.querySelectorAll('[role="option"]')]
+        if (opts.length === 0) {
+          const t = document.querySelector('[data-testid="scene-select"]')
+          if (t !== null) t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerType: 'mouse' }))
+          return false
+        }
+        return opts.some((o) => o.textContent.includes('scenes/probe.tscn'))
+      })()`,
+      8000
+    )
     report('fs watch 增量实时刷新', true)
     rmSync(`${fixture.dir}/scenes/probe.tscn`)
-    await waitFor('fs watch：探针删除实时消失', `!document.body.innerText.includes('probe.tscn')`, 8000)
+    await waitFor(
+      'fs watch：探针删除实时消失',
+      `(() => {
+        const opts = [...document.querySelectorAll('[role="option"]')]
+        if (opts.length === 0) {
+          const t = document.querySelector('[data-testid="scene-select"]')
+          if (t !== null) t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerType: 'mouse' }))
+          return false
+        }
+        return !opts.some((o) => o.textContent.includes('scenes/probe.tscn'))
+      })()`,
+      8000
+    )
     report('fs watch 删除实时刷新', true)
 
     // 4. 非法 scenePath：真实 IPC 快速失败（normalizeSceneArg 前置拒绝，不 spawn Godot）
@@ -100,15 +157,15 @@ async function main() {
       (await evaluate(`document.querySelector('[data-testid="preview-play"]') !== null`)) === true
     )
 
-    // 5. 场景预览：点选 main.tscn → 场景卡 Play → 收编 embedded（无降级）→ Stop 回树列
-    await evaluate(`(() => {
-      const row = [...document.querySelectorAll('[role="button"]')].find((r) => r.textContent.includes('main.tscn'))
-      if (row === undefined) return false
-      row.click()
-      return true
-    })()`)
-    await waitFor('场景卡 Play 出现', `document.querySelector('[data-testid="scene-play"]') !== null`, 5000)
-    await evaluate(`document.querySelector('[data-testid="scene-play"]').click()`)
+    // 5. 选中场景 → Play → 直跑该场景并收编（embedded、无降级）→ Stop
+    await ensureOptions()
+    report('选中场景 scenes/main.tscn', (await pickOption('scenes/main.tscn')) === true)
+    await waitFor(
+      '触发器回显选中场景',
+      `document.querySelector('[data-testid="scene-select"]').textContent.includes('scenes/main.tscn')`,
+      5000
+    )
+    await evaluate(`document.querySelector('[data-testid="preview-play"]').click()`)
     await waitFor('播放态进入（Stop 按钮出现）', `document.querySelector('[data-testid="preview-stop"]') !== null`, 10000)
     await waitFor(
       '场景收编完成（无 launching / floating 文案）',
@@ -120,17 +177,12 @@ async function main() {
     )
     report('场景直跑收编 embedded（无 floating 降级）', true)
     await evaluate(`document.querySelector('[data-testid="preview-stop"]').click()`)
-    await waitFor(
-      'Stop 后树列恢复（场景行可见）',
-      `(() => {
-        const row = [...document.querySelectorAll('[role="button"]')].find((r) => r.textContent.includes('main.tscn'))
-        return row !== undefined
-      })()`,
-      10000
-    )
-    report('场景预览 Stop 回落、树列恢复', true)
+    await waitFor('Stop 回落 idle', `document.querySelector('[data-testid="preview-play"]') !== null`, 10000)
+    report('场景预览 Stop 回落 idle', true)
 
-    // 6. 头部整项目运行（原 GamePreview 入口承接）→ Stop
+    // 6. 整项目运行（场景选择切回「整项目」）→ Play → 收编 → Stop
+    await ensureOptions()
+    report('切回整项目', (await pickOption('整项目')) === true)
     await evaluate(`document.querySelector('[data-testid="preview-play"]').click()`)
     await waitFor('整项目播放态进入', `document.querySelector('[data-testid="preview-stop"]') !== null`, 10000)
     await waitFor(
@@ -141,7 +193,7 @@ async function main() {
       })()`,
       20000
     )
-    report('整项目运行承接入口收编 embedded', true)
+    report('整项目运行收编 embedded', true)
     await evaluate(`document.querySelector('[data-testid="preview-stop"]').click()`)
     await waitFor('整项目 Stop 回落 idle', `document.querySelector('[data-testid="preview-play"]') !== null`, 10000)
     report('整项目 Stop 回落 idle', true)

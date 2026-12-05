@@ -140,6 +140,24 @@ describe('project.json（元数据事实源）', () => {
     expect(updated.name).toBe('新名')
     expect(updated.description).toBeNull()
   })
+
+  it('MCP 鉴权模式：未显式设置 = undefined（走 env/默认）；写回后落盘；非法值 fail-fast', async () => {
+    const ctx = makeCtx()
+    const dir = makeFixtureProject('meta-auth')
+    await registerExistingProject(ctx, { dir, injectPlugin: false })
+    expect(readProjectMeta(dir)?.mcpAuth).toBeUndefined()
+
+    const updated = updateProjectMeta(dir, { mcpAuth: 'required' })
+    expect(updated.mcpAuth).toBe('required')
+    expect(readProjectMeta(dir)?.mcpAuth).toBe('required')
+    const raw = JSON.parse(readFileSync(path.join(dir, '.anfogame', 'project.json'), 'utf-8')) as { mcpAuth?: string }
+    expect(raw.mcpAuth).toBe('required')
+
+    // 非法值 = 结构化拒绝（不静默回落默认）
+    const broken = path.join(dir, '.anfogame', 'project.json')
+    writeFileSync(broken, JSON.stringify({ id: 'x', name: 'x', path: dir, mcpAuth: 'maybe' }), 'utf-8')
+    expect(() => readProjectMeta(dir)).toThrowError(/mcpAuth/)
+  })
 })
 
 describe('precheckRegisterDir', () => {

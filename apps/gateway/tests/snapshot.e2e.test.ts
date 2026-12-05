@@ -96,7 +96,7 @@ function makeCtx(db: GatewayDb, projectPath: string): ToolContext {
     activeProjectPath: projectPath,
     godotExe: path.join(repoRoot, 'tools', 'godot', 'Godot_v4.7.2-stable_win64.exe')
   } as GatewayConfig
-  return { cfg, db, sessionId: null, source: 'http' as const, activeProject: { id: 'p1', path: projectPath } }
+  return { cfg, db, sessionId: null, source: 'http' as const, unauthenticated: false, activeProject: { id: 'p1', path: projectPath } }
 }
 
 d('snapshot viewer 真环境 E2E', () => {
