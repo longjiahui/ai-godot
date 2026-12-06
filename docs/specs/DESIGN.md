@@ -25,7 +25,7 @@ apps/gateway        Bun gateway：项目配套聚合工具面（boot env 绑定�
   docs/protocol.md  上游 WS 协议规格（全部 file:line 引用）
 templates/minimal-2d 最小 2D 模板（可运行 + 含测试）；templates/empty 极简空项目模板（无测试骨架）
 vendor/godot-ai     vendored 上游（git submodule，tag v4.4.2 锁定；政策见 vendor/VENDORING.md）
-scripts/            仓库辅助脚本（活体冒烟 smoke-lib.mjs + mock/agent 两脚本；verify-embed.ps1 实机验收）
+scripts/            仓库辅助脚本（bootstrap.mjs 一键初始化：submodule + 依赖 + Godot 下载；活体冒烟 smoke-lib.mjs + mock/agent 两脚本；verify-embed.ps1 实机验收）
 tools/              本地工具（gitignore，不入库）
   godot/            stock Godot 二进制（4.7.2-stable，直用未 vendored）
   demos/platformer  官方 godot-demo-projects 2d/platformer

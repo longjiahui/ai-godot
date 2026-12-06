@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "description": "anfogame · agent 一等公民、双驾驶者平等驱动的游戏生成工具",
   "scripts": {
+    "bootstrap": "node scripts/bootstrap.mjs",
     "dev": "pnpm --filter @anfogame/shell dev",
     "build": "pnpm --filter @anfogame/shell build",
     "gateway:dev": "pnpm --filter @anfogame/gateway dev",
