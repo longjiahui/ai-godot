@@ -42,8 +42,10 @@ function onOpenChange(next: boolean): void {
     <Dialog :open="open" @update:open="onOpenChange">
       <!-- 高度恒 70vh + p-0：基类 grid 改 flex 列（grid 行高随内容撑、flex-1 失效导致
            高度塌陷），padding 归零后左栏灰底直贴对话框左缘（无白边），header/内容/
-           footer 各自管内边距 -->
-      <DialogContent class="flex h-[70vh] max-w-3xl flex-col gap-0 overflow-hidden p-0">
+           footer 各自管内边距。
+           宽度：DialogContent 基类带 sm:max-w-sm（≥640px 生效），只传无前缀的 max-w-*
+           会被它压回 24rem——必须成对传 sm: 前缀的 max-w 才真正放宽到 72rem。 -->
+      <DialogContent class="flex h-[70vh] w-[92vw] max-w-[72rem] flex-col gap-0 overflow-hidden p-0 sm:max-w-[72rem]">
         <DialogHeader class="px-6 pb-4 pt-5">
           <DialogTitle>设置</DialogTitle>
         </DialogHeader>
