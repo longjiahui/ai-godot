@@ -2,7 +2,8 @@
  * AnfoGame 一键初始化（幂等，可重复执行）：
  *   1. 初始化 vendored godot-ai 插件（git submodule）
  *   2. 安装 workspace 依赖（pnpm install）
- *   3. 下载 Godot 4.7.2 标准版到 tools/godot（已存在则跳过）
+ *   3. 补齐 electron 二进制（electron 无 postinstall，electron-vite 只认 path.txt）
+ *   4. 下载 Godot 4.7.2 标准版到 tools/godot（已存在则跳过）
  *
  * 用法：pnpm bootstrap [--force] [--skip-install]
  *   --force         重新下载 Godot（即使本地已存在）
@@ -32,6 +33,8 @@ import { fileURLToPath } from 'node:url'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const godotDir = path.join(repo, 'tools', 'godot')
+const shellDir = path.join(repo, 'apps', 'shell')
+const electronDir = path.join(shellDir, 'node_modules', 'electron')
 
 const GODOT_VERSION = '4.7.2-stable'
 const GODOT_EXE = `Godot_v${GODOT_VERSION}_win64.exe`
@@ -117,6 +120,42 @@ function installDependencies() {
     return
   }
   run('pnpm.cmd', ['install'], { cwd: repo })
+}
+
+/** 二进制就绪的判据与 electron-vite 一致：path.txt 指向的文件真实存在 */
+function electronExecutable() {
+  const pathFile = path.join(electronDir, 'path.txt')
+  if (!existsSync(pathFile)) return null
+  const exeName = readFileSync(pathFile, 'utf8').trim()
+  if (exeName === '') return null
+  const exePath = path.join(electronDir, 'dist', exeName)
+  return existsSync(exePath) ? exePath : null
+}
+
+/**
+ * electron 45 起去掉了 postinstall（二进制改为首次 require 时懒下载），
+ * 而 electron-vite 仍直读 path.txt，缺失即抛「Error: Electron uninstall」。
+ * 依赖装完后在这里补齐二进制，否则 pnpm install 成功但 pnpm dev 起不来。
+ */
+function ensureElectron() {
+  if (skipInstall) {
+    log('跳过 electron 二进制检查（--skip-install）')
+    return
+  }
+  if (!existsSync(path.join(electronDir, 'package.json'))) {
+    fail(`未找到 ${electronDir}，依赖安装不完整，请重试 pnpm install`)
+  }
+  if (electronExecutable() !== null) {
+    log('electron 二进制已就绪，跳过下载')
+    return
+  }
+
+  log('安装 electron 二进制（约 250 MB）…')
+  run(process.execPath, [path.join(electronDir, 'install.js')], { cwd: shellDir })
+  if (electronExecutable() === null) {
+    fail('electron install.js 执行后仍缺少 dist/ 或 path.txt，请检查网络后重试 pnpm bootstrap')
+  }
+  log('electron 二进制已就绪')
 }
 
 function findFile(rootDir, fileName) {
@@ -283,6 +322,7 @@ async function main() {
   log(`AnfoGame 初始化（Godot ${GODOT_VERSION}）`)
   ensureSubmodule()
   installDependencies()
+  ensureElectron()
   await ensureGodot()
 
   if (skipInstall) {

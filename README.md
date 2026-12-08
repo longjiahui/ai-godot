@@ -75,6 +75,7 @@ pnpm bootstrap
 
 - 初始化内置的 Godot AI 插件（git submodule）；
 - 安装项目依赖；
+- 补齐 Electron 二进制（约 250 MB，已存在则跳过）——electron 45 起不再随依赖自动下载；
 - 下载 Godot 4.7.2 标准版到 `tools\godot\`（约 82 MB，SHA-256 校验，已存在则跳过）。
 
 脚本可以重复执行，不会重复下载。
