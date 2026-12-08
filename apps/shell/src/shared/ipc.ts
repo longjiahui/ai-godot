@@ -643,13 +643,18 @@ export interface ProjectMeta {
   createdAt: string
   /** MCP 面鉴权模式（解析后的生效配置：project.json 显式值 > env > 内置默认） */
   mcpAuth: McpAuthMode
+  /**
+   * project.json 是否显式写了 mcpAuth（false = 未显式设置，生效值来自 env/内置默认）。
+   * UI 据此区分「用户显式选了免鉴权」与「默认免鉴权」：未显式设置时运行信息块不显示「未启用鉴权」。
+   */
+  mcpAuthExplicit: boolean
 }
 
 /** 三模式创建载荷（判别 union；与 manager 页对话框同构）。 */
 export type ProjectCreatePayload =
-  | { mode: 'template'; name: string; description?: string; dir: string; template: 'minimal-2d' }
-  | { mode: 'empty'; name: string; description?: string; dir: string }
-  | { mode: 'register'; name?: string; description?: string; dir: string; injectPlugin: boolean }
+  | { mode: 'template'; name: string; description?: string; dir: string; template: 'minimal-2d'; mcpAuth?: McpAuthMode }
+  | { mode: 'empty'; name: string; description?: string; dir: string; mcpAuth?: McpAuthMode }
+  | { mode: 'register'; name?: string; description?: string; dir: string; injectPlugin: boolean; mcpAuth?: McpAuthMode }
 
 /** 创建返回（判别 union）：created 含落地耗时；registered 零复制（注入时含一次 import）。 */
 export type ProjectCreateOutcome =
@@ -754,7 +759,8 @@ export function isProjectCreatePayload(v: unknown): v is ProjectCreatePayload {
   const r = v as Record<string, unknown>
   const dirOk = typeof r['dir'] === 'string' && r['dir'] !== ''
   const descOk = r['description'] === undefined || typeof r['description'] === 'string'
-  if (!descOk) return false
+  const authOk = r['mcpAuth'] === undefined || r['mcpAuth'] === 'required' || r['mcpAuth'] === 'optional'
+  if (!descOk || !authOk) return false
   if (r['mode'] === 'template') {
     return typeof r['name'] === 'string' && r['name'] !== '' && dirOk && r['template'] === 'minimal-2d'
   }

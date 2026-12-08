@@ -14,7 +14,7 @@
 - 两条 runtime 路径：
   - **AISDKChat（不采用）**：需真实 `react` 包 + HTTP `/api/chat` 端点——壳内 chat 走 IPC，不引 HTTP 服务；
   - **RuntimeAdapter（采用）**：`ExternalStoreAdapter`（`@assistant-ui/core`）+ `ExternalStoreRuntimeCore` / `AssistantRuntimeImpl`（`@assistant-ui/core/internal`），`AuiConfig({ threads: RuntimeAdapter(runtime) })`；`react` alias 到 `@assistant-ui/tap/standalone-shim` 后**完全免 React**。消息状态归应用自有 store，与 clineSDK.md §4「agent loop 不进 renderer，renderer 只收 IPC 事件流」精确匹配。
-- Vue 样式组件注册表走 **shadcn-vue**：`components.json` 注册 `https://r.assistant-ui.com/vue/{name}.json`，`npx shadcn-vue@latest add @assistant-ui/thread @assistant-ui/thread-list`；主题 token = shadcn color utilities（bg-background / text-foreground 等），与壳 shadcn-vue(Lyra)/Tailwind 直接兼容。注册表现仅 thread / thread-list 两项（React 侧 120+ elements 不通用）。
+- Vue 样式组件注册表走 **shadcn-vue**：`components.json` 注册 `https://r.assistant-ui.com/vue/{name}.json`，`npx shadcn-vue@latest add @assistant-ui/thread @assistant-ui/thread-list`；主题 token = shadcn color utilities（bg-background / text-foreground 等），与壳 shadcn-vue（`components.json` style `reka-nova`）/Tailwind 直接兼容。注册表现仅 thread / thread-list 两项（React 侧 120+ elements 不通用）。
 - thread 套件渲染内容：空态与建议、消息列表、markdown-it 正文、reasoning 折叠、**tool-fallback（状态/参数/结果折叠卡）**、composer、滚动锚定；thread-list：新建/搜索/日期分组/Archive/Delete。
 - **工具 UI 必须是 Vue 组件**（`Tools({ toolkit })` 或 `aui.tools.setToolUI`）；React 渲染器在 Vue 侧不渲染。
 - ESM-only 只影响 renderer（Vite 处理），与 main/preload 的 CJS 输出无冲突（区别于 `@cline/sdk` 进 main 的 bundle 议题）。

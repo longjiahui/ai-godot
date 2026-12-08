@@ -9,6 +9,7 @@ export type ProjectMetaView = {
   description: string | null
   path: string
   createdAt: string
+  mcpAuth: 'required' | 'optional'
 }
 
 export type ProjectDialogResult =
@@ -16,8 +17,8 @@ export type ProjectDialogResult =
   | { op: 'edit'; project: ProjectMetaView }
 
 export type ProjectDialogProps = {
-  /** 编辑模式（提供即编辑：仅 name/description 可改，path 恒不可改） */
-  project?: { name: string; description: string | null; path: string }
+  /** 编辑模式（提供即编辑：仅 name/description/mcpAuth 可改，path 恒不可改） */
+  project?: { name: string; description: string | null; path: string; mcpAuth: 'required' | 'optional' }
 }
 </script>
 
@@ -43,6 +44,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 
 const props = defineProps<ProjectDialogProps>()
 
@@ -52,7 +54,7 @@ type CreateMode = 'empty' | 'template' | 'register'
 const MODE_LABELS: ReadonlyArray<{ id: CreateMode; label: string }> = [
   { id: 'empty', label: '空项目' },
   { id: 'template', label: '模板 · minimal-2d' },
-  { id: 'register', label: '登记已有项目' }
+  { id: 'register', label: '添加已有项目' }
 ]
 
 const isEdit = computed(() => props.project !== undefined)
@@ -88,6 +90,9 @@ function rememberCreateParent(projectPath: string): void {
 }
 
 const nameTouched = ref(Boolean(props.project))
+/** MCP 面鉴权（项目属性）：false = 免鉴权（默认）。编辑模式仅在用户改过时才回写，保留「未显式设置 → 继承 env」语义。 */
+const mcpAuthRequired = ref(props.project?.mcpAuth === 'required')
+const mcpAuthTouched = ref(false)
 const picking = ref(false)
 const submitting = ref(false)
 const prechecking = ref(false)
@@ -166,6 +171,10 @@ function trimmedDescription(): string | undefined {
   return t === '' ? undefined : t
 }
 
+function mcpAuthOf(): 'required' | 'optional' {
+  return mcpAuthRequired.value ? 'required' : 'optional'
+}
+
 async function submit(): Promise<void> {
   if (!valid.value || submitting.value) return
   submitError.value = null
@@ -187,7 +196,8 @@ async function submit(): Promise<void> {
         window.shell.projectUpdate({
           path: props.project.path,
           name: name.value.trim(),
-          description: desc === '' ? null : desc
+          description: desc === '' ? null : desc,
+          ...(mcpAuthTouched.value ? { mcpAuth: mcpAuthOf() } : {})
         })
       )
       resolve({ op: 'edit', project: meta })
@@ -200,7 +210,8 @@ async function submit(): Promise<void> {
             name: name.value.trim(),
             ...(trimmedDescription() === undefined ? {} : { description: trimmedDescription() }),
             dir: dir.value.trim(),
-            injectPlugin: injectPlugin.value
+            injectPlugin: injectPlugin.value,
+            mcpAuth: mcpAuthOf()
           }
         : mode.value === 'template'
           ? {
@@ -208,13 +219,15 @@ async function submit(): Promise<void> {
               name: name.value.trim(),
               ...(trimmedDescription() === undefined ? {} : { description: trimmedDescription() }),
               dir: dir.value.trim(),
-              template: 'minimal-2d'
+              template: 'minimal-2d',
+              mcpAuth: mcpAuthOf()
             }
           : {
               mode: 'empty',
               name: name.value.trim(),
               ...(trimmedDescription() === undefined ? {} : { description: trimmedDescription() }),
-              dir: dir.value.trim()
+              dir: dir.value.trim(),
+              mcpAuth: mcpAuthOf()
             }
     const outcome = await callShell(window.shell.projectCreate(payload))
     rememberCreateParent(outcome.project.path)
@@ -276,6 +289,25 @@ defineExpose<DialogExposed<ProjectDialogResult>>(createDialogExpose<ProjectDialo
           />
         </div>
 
+        <!-- MCP 面鉴权（项目属性，落 project.json；仅 /mcp 面受影响） -->
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <Label for="project-mcp-auth" class="text-[11px] font-normal text-muted-foreground">MCP 鉴权</Label>
+            <span class="text-[10px] leading-4 text-muted-foreground">
+              关闭 = 免鉴权（外部客户端免 token 接入）；运行中的实例下次启动后生效。
+            </span>
+          </div>
+          <Switch
+            id="project-mcp-auth"
+            v-model="mcpAuthRequired"
+            data-testid="project-mcp-auth"
+            size="sm"
+            class="flex-none"
+            :disabled="submitting"
+            @update:model-value="mcpAuthTouched = true"
+          />
+        </div>
+
         <!-- 目录：创建模式必选（显式选择）；编辑模式只读展示（path 恒不可改） -->
         <div v-if="!isEdit" class="flex flex-col gap-1">
           <Label for="project-dir" class="text-[11px] font-normal text-muted-foreground">
@@ -286,7 +318,7 @@ defineExpose<DialogExposed<ProjectDialogResult>>(createDialogExpose<ProjectDialo
               id="project-dir"
               v-model="dir"
               class="h-8 min-w-0 flex-1 rounded-md px-2 font-mono text-[11px]"
-              placeholder="D:\\workspace\\my-game"
+              placeholder="请选择"
               :disabled="submitting"
               @change="mode === 'register' ? runPrecheck() : undefined"
             />
@@ -368,7 +400,7 @@ defineExpose<DialogExposed<ProjectDialogResult>>(createDialogExpose<ProjectDialo
           @click="submit"
         >
           <LoaderCircle v-if="submitting" class="size-3.5 animate-spin motion-reduce:animate-none" />
-          {{ submitting ? '提交中…' : isEdit ? '保存' : mode === 'template' ? '从模板创建' : mode === 'register' ? '登记' : '创建' }}
+          {{ submitting ? '提交中…' : isEdit ? '保存' : mode === 'template' ? '从模板创建' : mode === 'register' ? '添加' : '创建' }}
         </Button>
       </div>
     </DialogContent>

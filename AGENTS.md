@@ -14,3 +14,11 @@ AI agent 在本仓库工作的协作约定。
 **动机**：shadcn-vue CLI 的 update / 再生成会无条件覆盖 `ui/` 目录——任何手工补丁都会在升级时丢失或制造冲突；把定制收敛到自有组件层（anfo/ 与业务组件），升级面保持干净。
 
 **示例**：表格 sticky 表头——不改 `TableHeader.vue`，调用点写 `<TableHeader class="sticky top-0 z-10 bg-card">`；该定制需要跨场景复用时，在 `anfo/` 新建包装组件实现。
+
+## 渲染层视觉基线
+
+壳 renderer 的视觉基线以 `apps/shell/components.json` 与 `apps/shell/src/renderer/src/assets/main.css` 为准，细则见 `docs/specs/DESIGN.md §9`：
+
+- **圆角族保留**（`--radius: 0.625rem`，sm 8 / md 10 / lg 12）：**不做方角化**；"方角 / 极小圆角"方向的重设计须先与用户确认，不得当作默认执行。
+- **字体分工**：正文 = Inter（`--font-sans`）；mono 只用于代码块、路径、端口与数值。
+- **文档跟随实现**：`components.json` 的 `style` 变更时同步改 `docs/specs/DESIGN.md §9` 与 `main.css` 头注释；禁止在文档里写与配置不符的风格名（此前的 `reka-lyra` / 方角 / mono 描述即属此类错误）。

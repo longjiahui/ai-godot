@@ -51,17 +51,17 @@ async function openArchive(id: string, title: string): Promise<void> {
 </script>
 
 <template>
-  <aside class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <div class="flex flex-none items-center justify-between px-3 pb-1 pt-3">
+  <aside class="flex min-h-0 min-w-0 flex-1 flex-col divide-y">
+    <div class="flex flex-none items-center justify-between p-1.5 px-3">
       <span class="text-[11px] font-medium text-muted-foreground">会话 · {{ sessions.length }}</span>
       <Button
         data-testid="session-new"
         variant="ghost"
-        class="h-6 gap-1 rounded-md px-2 text-[11px] text-muted-foreground"
+        class="h-6 gap-1 rounded-md text-[11px] text-muted-foreground"
         @click="openNewSession"
       >
         <MessageSquarePlus class="size-3.5" />
-        新建
+        新建会话
       </Button>
     </div>
 
@@ -80,7 +80,7 @@ async function openArchive(id: string, title: string): Promise<void> {
       <li v-for="session in sessions" :key="session.id">
         <div
           data-testid="session-row"
-          class="group/row relative flex w-full cursor-pointer items-center gap-2 py-1.5 pl-3 pr-3 text-left transition-colors"
+          class="group/row relative flex w-full cursor-pointer items-center gap-2 py-1.5 pl-3 pr-2 text-left transition-colors"
           :class="
             session.id === selectedSessionId
               ? 'bg-accent text-accent-foreground'
@@ -109,16 +109,17 @@ async function openArchive(id: string, title: string): Promise<void> {
           </span>
 
           <span
-            class="truncate text-[11px] leading-4"
+            class="min-w-0 flex-1 truncate text-[11px] leading-4"
             :class="session.draft ? 'italic text-muted-foreground' : ''"
           >
             {{ session.title }}
           </span>
 
           <!-- 归档仅对真实会话可用：draft 占位在 gateway 上不存在，归档必失败 -->
+          <!-- 占文档流（非 absolute）：opacity-0 保留占位，标题宽度恒定不随 hover 跳动 -->
           <div
             v-if="!session.draft"
-            class="absolute right-1.5 flex gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+            class="flex flex-none gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100"
           >
             <Tooltip>
               <TooltipTrigger as-child>
@@ -145,12 +146,11 @@ async function openArchive(id: string, title: string): Promise<void> {
     </div>
 
     <!-- 侧栏底部：设置入口（padding 自撑，不定义固定高） -->
-    <div class="flex flex-none items-center justify-end gap-1 p-3">
+    <div class="flex flex-none items-center justify-end gap-1 p-1.5 px-3">
       <Tooltip>
         <TooltipTrigger as-child>
           <Button variant="ghost" class="h-6 gap-1.5 rounded-md px-2 text-[11px] text-muted-foreground" @click="openSettings">
             <Settings class="size-3.5" />
-            设置
           </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom" align="end">设置（常规 / 连接 / MCP / 技能）</TooltipContent>

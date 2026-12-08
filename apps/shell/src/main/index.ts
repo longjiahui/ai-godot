@@ -1,7 +1,8 @@
 import { app, BrowserWindow, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import path from 'node:path'
-import { createWindow } from './window'
 import { logger } from './logger'
+import { showLauncher, hideLauncher, markQuitting } from './launcher-window'
+import { createTray } from './tray'
 import { ServiceError } from './errors'
 import { pickDirectory } from './dialogs'
 import { CompanionRegistry } from './companion'
@@ -49,9 +50,10 @@ let companion: CompanionRegistry | null = null
 /**
  * 磁盘记录 → IPC DTO（补上解析后的 mcpAuth：project.json 显式值 > env > 内置默认，
  * 解析单点 = main/mcp-auth.ts；磁盘记录本身只存显式值，undefined = 未显式设置）。
+ * mcpAuthExplicit 保留「是否显式设置」这一磁盘事实（解析后的值无法区分默认免鉴权与本意免鉴权）。
  */
 function projectMetaDto(meta: RegistryProjectMeta): ProjectMetaDto {
-  return { ...meta, mcpAuth: resolveMcpAuth(meta.mcpAuth ?? null) }
+  return { ...meta, mcpAuth: resolveMcpAuth(meta.mcpAuth ?? null), mcpAuthExplicit: meta.mcpAuth !== undefined }
 }
 
 /** 创建/登记结果 → IPC DTO（同样补解析后的 mcpAuth）。 */
@@ -103,9 +105,28 @@ function sessionOf(event: IpcMainInvokeEvent | IpcMainEvent): NonNullable<Return
 const cdpPort = process.env.ANFOGAME_CDP_PORT || ''
 if (cdpPort !== '') app.commandLine.appendSwitch('remote-debugging-port', cdpPort)
 
+// 单实例：应用常驻托盘后再次从快捷方式/exe 启动 → 不新开进程/托盘，直接唤出并聚焦 launcher。
+// 未拿到锁 = 已有实例在跑 → 立即退出本进程（whenReady 回调里 guard 兜底，防竞态下建窗）。
+const singleInstance = app.requestSingleInstanceLock()
+if (!singleInstance) {
+  app.quit()
+} else {
+  app.on('second-instance', () => showLauncher())
+}
+
 app.whenReady().then(() => {
-  // 启动首窗 = manager 页（项目发现/CRUD/启动；配套随 workspace 窗才加载）
-  createWindow('launcher')
+  if (!singleInstance) return
+  // 启动首窗 = manager 页（项目发现/CRUD/启动；配套随 workspace 窗才加载）。
+  // launcher 走单例模块（X=隐藏到托盘）；托盘是「窗口全关也不退出」的常驻锚点。
+  showLauncher()
+  try {
+    createTray()
+  } catch (e) {
+    // 托盘创建失败 = 窗口全关后将出现无托盘死进程 → fail-fast 退出，不静默降级
+    logger.error('托盘创建失败，退出', { error: String(e) })
+    app.quit()
+    return
+  }
 
   const appRoot = app.getAppPath()
   registryCtx = createRegistryContext(appRoot)
@@ -119,6 +140,11 @@ app.whenReady().then(() => {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send(IPC.companionStatus, status)
         }
+      },
+      // 托盘生命周期：打开 workspace 窗 → 隐藏 launcher；关闭最后一个 workspace 窗 → 回显 launcher
+      onWorkspaceOpened: () => hideLauncher(),
+      onWorkspaceClosed: () => {
+        if (companion !== null && !companion.hasOpenWindow()) showLauncher()
       }
     }
   )
@@ -138,13 +164,15 @@ app.whenReady().then(() => {
           name: payload.name,
           description: payload.description ?? null,
           dir: payload.dir,
-          injectPlugin: payload.injectPlugin
+          injectPlugin: payload.injectPlugin,
+          mcpAuth: payload.mcpAuth
         }).then(projectCreateDto)
       : createProjectFromTemplate(registryCtx, {
           name: payload.name,
           description: payload.description ?? null,
           targetPath: payload.dir,
-          template: payload.mode === 'template' ? payload.template : 'empty'
+          template: payload.mode === 'template' ? payload.template : 'empty',
+          mcpAuth: payload.mcpAuth
         }).then(projectCreateDto)
   })
   handle(IPC.projectUpdate, (payload: unknown) => {
@@ -307,8 +335,13 @@ app.whenReady().then(() => {
   logger.info('shell ready（manager 页）')
 })
 
-app.on('window-all-closed', () => app.quit())
+app.on('window-all-closed', () => {
+  // 常驻托盘：窗口全部关闭也不退出（仅托盘「退出」/ before-quit 真正退出）。
+  // 无窗可显时用户经托盘双击/菜单唤回 launcher。
+})
 app.on('before-quit', () => {
-  // manager 关闭 = 退出整个程序：各 workspace 窗随 quit 关闭并经 closed 处理器 dispose（幂等）
+  // 真正退出：置 quitting 让 launcher 的 close→hide 拦截让位；
+  // 各 workspace 窗随 quit 关闭并经 closed 处理器 dispose（幂等）。
+  markQuitting()
   companion?.disposeAll()
 })

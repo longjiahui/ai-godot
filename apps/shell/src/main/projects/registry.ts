@@ -259,7 +259,7 @@ async function runImport(ctx: RegistryContext, target: string): Promise<{ durati
  */
 export async function createProjectFromTemplate(
   ctx: RegistryContext,
-  input: { name: string; description?: string | null; targetPath: string; template: TemplateId }
+  input: { name: string; description?: string | null; targetPath: string; template: TemplateId; mcpAuth?: McpAuthMode }
 ): Promise<ProjectCreatedResult> {
   assertTemplateReady(ctx, input.template)
   const templateDir = path.join(ctx.templatesDir, input.template)
@@ -288,7 +288,8 @@ export async function createProjectFromTemplate(
     name: input.name,
     description: input.description ?? null,
     path: target,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
+    ...(input.mcpAuth === undefined ? {} : { mcpAuth: input.mcpAuth })
   }
   writeProjectMeta(meta)
   logger.info('project created from template', { template: input.template, path: target })
@@ -325,7 +326,7 @@ export function precheckRegisterDir(ctx: RegistryContext, dir: string): ProjectP
  */
 export async function registerExistingProject(
   ctx: RegistryContext,
-  input: { name?: string; description?: string | null; dir: string; injectPlugin: boolean }
+  input: { name?: string; description?: string | null; dir: string; injectPlugin: boolean; mcpAuth?: McpAuthMode }
 ): Promise<ProjectRegisteredResult> {
   const dir = assertDirAllowed(ctx, input.dir)
   if (!existsSync(path.join(dir, 'project.godot')) || !statSync(dir).isDirectory()) {
@@ -356,7 +357,8 @@ export async function registerExistingProject(
     name,
     description: input.description ?? null,
     path: dir,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
+    ...(input.mcpAuth === undefined ? {} : { mcpAuth: input.mcpAuth })
   }
   writeProjectMeta(meta)
   logger.info('project registered', { path: dir, injectPlugin: input.injectPlugin, copied })

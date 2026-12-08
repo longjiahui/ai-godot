@@ -2,7 +2,11 @@
 @import '@fontsource-variable/inter';
 
 /* anfogame 原型画布 · Tailwind v4 + shadcn 令牌
-   风格基调 = Lyra：方角锐利（极小圆角）、紧凑、mono 类字体；亮暗双主题 class 策略。 */
+   components.json 现状：style = reka-nova / font = inter / baseColor = neutral / cssVariables = true。
+   因此视觉基线 = 中性灰阶 OKLCH 令牌 + 圆角族（--radius 0.625rem = 10px）+ Inter 无衬线 + 紧凑密度；
+   mono 只用于代码、路径与数值。亮暗双主题 class 策略（.dark 挂 <html>）。
+   注（2026-12-08 更正）：早期注释写的「Lyra：方角锐利 / mono 类字体」与实现不符——style 早已是 reka-nova，
+   --font-sans 是 Inter 而非 mono；圆角是本项目既有约束，不做方角化。 */
 @import 'tailwindcss';
 @import "tw-animate-css";
 @import "shadcn-vue/tailwind.css";
@@ -89,7 +93,8 @@
 }
 
 @theme inline {
-  /* mono 类字体：默认 sans 即 mono 族（Lyra 开发者工具基调），CJK 回退雅黑 */
+  /* 工作无衬线：Inter（未显式声明 CJK 回退，中文由系统字体兜底）；
+     mono 栈只服务代码块、路径、端口与数值，不是默认正文 */
   --font-sans: 'Inter Variable', sans-serif;
   --font-mono: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, 'Microsoft YaHei', monospace;
 
@@ -118,7 +123,7 @@
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
 
-  /* Lyra：极小圆角族 */
+  /* 圆角族：基准 --radius = 10px，组件按 sm/md/lg 派生（8/10/12），xl 起按倍数放大 */
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 2px);
@@ -151,7 +156,7 @@
 
   body {
     @apply bg-background text-foreground;
-    /* 默认字体即 mono 族（--font-sans 已指向 mono 栈；显式声明一次，防回退静默） */
+    /* 正文 = --font-sans（Inter Variable）；显式声明一次，防回退静默 */
     font-family: var(--font-sans);
     font-size: 13px;
     user-select: none;

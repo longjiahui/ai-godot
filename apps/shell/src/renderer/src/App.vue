@@ -1,13 +1,13 @@
 <script setup lang="ts">
-// workspace 页（projectId 窗口绑定）：三栏可拖拽分栏（reka Splitter）＝ 左列（SessionSidebar）
-// ｜ 舞台（agent chat）｜ 右列（GamePreview 实机预览 + 场景选择）；比例经 autoSaveId 持久化到 localStorage。
+// workspace 页（projectId 窗口绑定）：两栏可拖拽分栏（reka Splitter）＝ 左列（SessionSidebar）
+// ｜ 舞台（agent chat）；比例经 autoSaveId 持久化到 localStorage。
+// 右列实机预览（GamePreview.vue）入口已移除（2026-12-08），组件与 embed 机制留盘未挂载。
 // 项目配套由 main 随窗启动（gateway + editor 常驻）：loading / ready 一律静默（无 UI），
 // 仅失败时在舞台顶部显错误横幅（分量态 + detail）；状态经 app:companion-status 推送。
-// 会话/对话/实机全部绑定本窗项目（不可切换；切换项目 = 回 manager 开别的窗）。
+// 会话/对话全部绑定本窗项目（不可切换；切换项目 = 回 manager 开别的窗）。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleDot } from 'lucide-vue-next'
 import { AuiProvider } from '@assistant-ui/vue'
-import GamePreview from '@/components/GamePreview.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
 import StageMessages from '@/components/StageMessages.vue'
 import StagePromptInput from '@/components/StagePromptInput.vue'
@@ -57,7 +57,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex h-full flex-col bg-background text-foreground">
-    <!-- 三栏分栏：布局类挂在面板内的包裹元素（ResizablePanel 是纯透传件）；
+    <!-- 两栏分栏：布局类挂在面板内的包裹元素（ResizablePanel 是纯透传件）；
          分隔线由 ResizableHandle 的 bg-border 承担，列自身不再画 border -->
     <ResizablePanelGroup direction="horizontal" class="min-h-0 flex-1" auto-save-id="workspace-layout">
       <!-- 左列：会话侧栏（项目由窗口绑定） -->
@@ -70,7 +70,7 @@ onBeforeUnmount(() => {
       <ResizableHandle />
 
       <!-- 舞台整体 = 一整块背景（dark #0B0F14 / light #f5f7fa，随令牌） -->
-      <ResizablePanel id="stage" :default-size="52" :min-size="35">
+      <ResizablePanel id="stage" :default-size="82" :min-size="35">
         <main class="flex h-full min-w-0 flex-col bg-background">
           <!-- 配套失败横幅：仅 error 时出现（loading/ready 静默无 UI），显分量态 + detail -->
           <div
@@ -97,13 +97,6 @@ onBeforeUnmount(() => {
             <p class="text-center text-xs text-muted-foreground">在左侧选择会话，向 agent 下达指令</p>
           </div>
         </main>
-      </ResizablePanel>
-
-      <ResizableHandle />
-
-      <!-- 右列：实机预览（场景选择器 + Play/Stop 收编；文件树/预览面板已移除） -->
-      <ResizablePanel id="preview" :default-size="30" :min-size="18" :max-size="48">
-        <GamePreview />
       </ResizablePanel>
     </ResizablePanelGroup>
   </div>

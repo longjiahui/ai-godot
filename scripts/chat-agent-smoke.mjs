@@ -195,12 +195,17 @@ async function main() {
   )
 
   // 7. 项目感知试玩：GamePreview Play 收编夹具项目 → stop（需 stock Godot 就位）
-  await evaluate(`document.querySelector('[data-testid="preview-play"]').click()`)
-  const stopBtn = await waitFor('实机收编（Stop 按钮出现 = embed 返回）', `document.querySelector('[data-testid="preview-stop"]') !== null`, 90_000)
-  report('项目感知试玩（gateway project.path → 直启 → --wid 收编）', stopBtn === true)
-  await sleep(1500)
-  await evaluate(`document.querySelector('[data-testid="preview-stop"]').click()`)
-  await waitFor('停止（回到 Play 态）', `document.querySelector('[data-testid="preview-play"]') !== null`, 15000)
+  //    右列预览入口已移除（2026-12-08，组件留盘未挂载）→ 无 preview-play 则跳过本步，不判失败
+  if ((await evaluate(`document.querySelector('[data-testid="preview-play"]') !== null`)) === true) {
+    await evaluate(`document.querySelector('[data-testid="preview-play"]').click()`)
+    const stopBtn = await waitFor('实机收编（Stop 按钮出现 = embed 返回）', `document.querySelector('[data-testid="preview-stop"]') !== null`, 90_000)
+    report('项目感知试玩（gateway project.path → 直启 → --wid 收编）', stopBtn === true)
+    await sleep(1500)
+    await evaluate(`document.querySelector('[data-testid="preview-stop"]').click()`)
+    await waitFor('停止（回到 Play 态）', `document.querySelector('[data-testid="preview-play"]') !== null`, 15000)
+  } else {
+    console.log('[skip] workspace 无实机预览入口（GamePreview 未挂载），跳过第 7 步')
+  }
 
   killTree(electron.pid)
   console.log('[electron] 已退出，开始审计核查（项目级 gateway.db 只读）')

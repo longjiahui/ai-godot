@@ -82,6 +82,10 @@ export interface CompanionSession {
 export interface CompanionEvents {
   /** 配套状态推送（IPC app:companion-status，广播全部窗口） */
   onStatus(status: CompanionStatus): void
+  /** workspace 窗已开（新建/挂窗升级）——托盘生命周期钩子：隐藏 launcher。 */
+  onWorkspaceOpened(projectId: string): void
+  /** workspace 窗已关——托盘生命周期钩子：关闭最后一个窗时回显 launcher（由 index 侧判空）。 */
+  onWorkspaceClosed(projectId: string): void
 }
 
 export interface LaunchInput {
@@ -169,6 +173,14 @@ export class CompanionRegistry {
 
   get(projectId: string): CompanionSession | undefined {
     return this.sessions.get(projectId)
+  }
+
+  /** 是否仍有任一 workspace 窗开着（托盘：关闭最后一个窗时回显 launcher 的判定）。 */
+  hasOpenWindow(): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.windowOpen) return true
+    }
+    return false
   }
 
   /**
@@ -334,6 +346,7 @@ export class CompanionRegistry {
     const win = createWindow('workspace', { projectId: session.projectId })
     session.window = win
     session.windowOpen = true
+    this.events.onWorkspaceOpened(session.projectId)
     win.on('closed', () => {
       if (session.window === win) {
         session.window = null
@@ -344,6 +357,7 @@ export class CompanionRegistry {
       } else {
         session.dispose()
       }
+      this.events.onWorkspaceClosed(session.projectId)
       this.events.onStatus({ projectId: session.projectId, ...session.status })
     })
     // 窗口几何变化 → 收编矩形重放（embedder 未懒建时 peek 为 null，不触发懒建侧效应）

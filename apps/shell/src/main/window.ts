@@ -1,6 +1,7 @@
 import { BrowserWindow, shell } from 'electron'
 import path from 'node:path'
 import { logger } from './logger'
+import { resourceFile } from './assets'
 
 export type WindowPage = 'launcher' | 'workspace'
 
@@ -26,6 +27,8 @@ export function createWindow(page: WindowPage, params?: WorkspaceParams): Browse
     minWidth: isLauncher ? 200 : 960,
     minHeight: 600,
     title: page === 'launcher' ? 'AnfoGame' : 'anfogame',
+    // 窗口/任务栏图标（品牌 mark = 手柄 + 火花；托盘复用同一资源）
+    icon: resourceFile('logo-256.png'),
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#0b0f14',

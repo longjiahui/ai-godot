@@ -22,7 +22,7 @@ const isUser = computed(() => message.value?.role === 'user')
     class="flex flex-col gap-1"
     :class="isUser ? 'items-end' : 'items-start'"
   >
-    <!-- 用户：右对齐 primary 色调气泡（方角，Lyra 基调；文本与附件缩略图纵向堆叠） -->
+    <!-- 用户：右对齐 primary 色调气泡（圆角气泡；文本与附件缩略图纵向堆叠） -->
     <div
       v-if="isUser"
       class="flex max-w-[85%] flex-col gap-1.5 rounded-sm bg-primary/10 px-3 py-2 text-xs leading-5 text-foreground ring-1 ring-inset ring-primary/25"
